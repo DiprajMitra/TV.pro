@@ -19,6 +19,9 @@ immediately.
 | `npm run build`     | Typecheck + production build  |
 | `npm run preview`   | Serve the production build     |
 | `npm run typecheck` | TypeScript only, no emit       |
+| `npm run verify`    | Build, then run the end-to-end checks in a headless browser |
+| `npm run verify:latency` | Check the live-edge math in plain Node |
+| `npm run live:serve` | Serve a synthetic live HLS stream on port 8788 |
 
 ## Tech stack
 
@@ -33,21 +36,30 @@ immediately.
 .
 ├── worker.js                 # Cloudflare Worker — CORS proxy
 ├── wrangler.toml             # Wrangler config for the Worker
+├── scripts/
+│   ├── live-server.mjs           # Synthetic live HLS server (verification)
+│   ├── verify-live-latency.mjs   # Live-edge math, checked in plain Node
+│   └── verify.mjs                # End-to-end checks in headless Chromium
 ├── src/
 │   ├── components/
 │   │   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
 │   │   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
 │   │   ├── ChannelSidebar.tsx    # Search, status controls, category pills, channel list
+│   │   ├── LiveStatus.tsx        # LIVE badge + sync-to-live control
+│   │   ├── MiniPlayer.tsx        # Placeholder that holds the player's slot
 │   │   ├── PlaylistLoader.tsx    # URL / file / demo loader dialog
+│   │   ├── ShortcutHelp.tsx      # Keyboard shortcut cheat sheet
 │   │   └── VideoPlayer.tsx       # hls.js integration + custom controls
 │   ├── data/
 │   │   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
 │   ├── hooks/
+│   │   ├── useKeyboardShortcuts.ts # Global key handling
 │   │   ├── usePlaybackFallback.ts # Decides when to escalate direct → proxy
 │   │   └── useStreamStatus.ts     # Batched probe state + abort orchestration
 │   ├── types/
 │   │   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
 │   ├── utils/
+│   │   ├── liveLatency.ts        # Live-edge threshold and label math
 │   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
 │   │   ├── proxy.ts              # getProxiedUrl / isProxiedUrl helpers
 │   │   ├── storage.ts            # localStorage persistence
@@ -116,6 +128,71 @@ reset on reload, and on a new playlist or a proxy-mode change.
 - **Smart proxy fallback** — a fatal network error on the direct URL
   automatically retries the stream through the Cloudflare Worker, with no user
   action needed. See [Playback modes](#playback-modes).
+
+### Keyboard shortcuts
+
+The whole app is drivable without the mouse. Press `?` in the app for the
+cheat sheet.
+
+| Key       | Action                                             |
+| --------- | -------------------------------------------------- |
+| `Space`   | Play / pause                                       |
+| `M`       | Mute / unmute                                      |
+| `F`       | Fullscreen                                         |
+| `T`       | Theater mode — the sidebar collapses and the player takes the full width |
+| `↑` / `↓` | Previous / next channel                            |
+| `?`       | Show the shortcut list                             |
+
+The shortcuts stand down while a dialog is open and while the viewer is
+typing in a field, and they never intercept modifier chords (`Ctrl+F`,
+`Cmd+T` and friends belong to the browser). Holding an arrow key does not
+repeat the channel switch — each press is one channel, so the stream is not
+rebuilt on every tick.
+
+The `↑`/`↓` keys walk the channels that are actually visible: if a search or
+a category filter is active, they follow that list rather than jumping to a
+channel the viewer cannot see.
+
+### Live latency indicator
+
+A live stream shows a **LIVE** badge next to the proxy badge. It turns gray
+and starts counting (`LIVE −12s`) when the viewer drifts behind the live
+edge, and a **Sync to live** button appears next to it. Clicking the button
+seeks to `hls.liveSyncPosition` — which is re-read at the moment of the
+click, because that timestamp advances with the playlist.
+
+The threshold is computed rather than taken from `hls.maxLatency`, which is
+`Infinity` by default. `hls.latency` is the *measured* distance from the
+live edge while `hls.targetLatency` is the *intended* one, so the threshold
+is the intended distance plus half a target duration of margin — enough to
+absorb the gap between the two without hiding a real drift.
+
+The badge is absent on a VOD stream, and on the native Safari/iOS path,
+where the browser exposes no live-edge position.
+
+### Mini player
+
+The player can shrink into a floating box pinned to the bottom-right corner,
+so the channel list can be browsed without losing the match.
+
+- **Pin it** with the button in the header, or let it **appear on its own**
+  once the main player scrolls out of view.
+- **Return to the player** with the button on the placeholder, or by pinning
+  it off again.
+- It is the *same* `<video>` element, moved by CSS — playback and audio
+  continue uninterrupted, and the hls.js attachment survives.
+
+Native picture-in-picture is still available and takes over when active: it
+floats above the OS chrome and survives tab switches, which an in-page box
+cannot.
+
+### Theater mode
+
+`T` (or the shortcut list) gives the player the whole width of the stage and
+collapses the sidebar. The channel header is hidden while the player is in
+theater mode, so an **Exit theater** button appears in the corner — there is
+always a way out. The preference is persisted, because it is a layout choice
+rather than a transient state.
 
 ### Playback modes
 
@@ -190,3 +267,27 @@ send `Access-Control-Allow-Origin`, the fetch fails and the app reports it
 rather than silently hanging — turn on the CORS proxy in that case. Demo
 channels are public HLS test streams from Mux and are not real television
 channels.
+
+## Verification
+
+```bash
+npm run verify          # build, then run the end-to-end checks
+npm run verify:latency  # just the live-edge math
+```
+
+`npm run verify` drives a headless Chromium through the whole app: the
+keyboard shortcuts and their guards, the LIVE badge on a live stream, the
+sync-to-live control, the absence of the badge on a VOD, the mini player, and
+theater mode.
+
+The LIVE badge needs a genuine live playlist, and there isn't one to borrow:
+every public HLS test stream is VOD — they all carry an `#EXT-X-ENDLIST`,
+which is exactly what tells hls.js a stream has ended. So `scripts/live-server.mjs`
+builds one. It takes the real segment URLs out of a Mux playlist once and then
+serves a sliding window over them with no `#EXT-X-ENDLIST` and an advancing
+media sequence. The media is real video; the playlist behaves like a live
+one, which is what the badge reads.
+
+The live-edge math is checked separately in plain Node — `src/utils/liveLatency.ts`
+imports nothing, so it can be bundled and exercised without a browser.
+
