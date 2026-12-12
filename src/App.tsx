@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Globe,
+  Keyboard,
   ListVideo,
   Menu,
   RefreshCw,
@@ -12,9 +13,11 @@ import {
   X,
 } from 'lucide-react'
 import VideoPlayer from './components/VideoPlayer'
+import type { VideoPlayerHandle } from './components/VideoPlayer'
 import ChannelSidebar from './components/ChannelSidebar'
 import ChannelListItem from './components/ChannelListItem'
 import PlaylistLoader from './components/PlaylistLoader'
+import ShortcutHelp from './components/ShortcutHelp'
 import type { Channel, ParsedPlaylist, PlaybackError, PlaylistSource, ProxyMode } from './types'
 import { PROXY_MODE_LABELS } from './types'
 import { parseM3U } from './utils/m3uParser'
@@ -25,15 +28,18 @@ import {
   loadLastChannel,
   loadPlaylists,
   loadProxyMode,
+  loadTheaterMode,
   removePlaylist,
   saveFavorites,
   saveHideOffline,
   saveLastChannel,
   savePlaylists,
   saveProxyMode,
+  saveTheaterMode,
   upsertPlaylist,
 } from './utils/storage'
 import { useStreamStatus } from './hooks/useStreamStatus'
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
 
 export default function App() {
@@ -56,6 +62,16 @@ export default function App() {
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
   const [proxyMode, setProxyMode] = useState<ProxyMode>('auto')
   const [hideOffline, setHideOffline] = useState(false)
+  const [theaterMode, setTheaterMode] = useState(false)
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false)
+  const [, setIsLiveStream] = useState(false)
+
+  /** The player's imperative handle, used by the keyboard shortcuts. */
+  const playerRef = useRef<VideoPlayerHandle>(null)
+
+  /** The scrolling main column, used as the observer's root. */
+  const mainRef = useRef<HTMLElement>(null)
+
 
   /** Stream status per channel id, plus the batch probe runner. */
   const streamStatus = useStreamStatus()
@@ -81,6 +97,7 @@ export default function App() {
     setPlaylists(loadPlaylists())
     setProxyMode(loadProxyMode())
     setHideOffline(loadHideOffline())
+    setTheaterMode(loadTheaterMode())
   }, [])
 
   /** Parses playlist text and installs the resulting channels. */
@@ -293,6 +310,68 @@ export default function App() {
     streamStatus.statuses,
   ])
 
+  /**
+   * The list the arrow keys walk through.
+   *
+   * The filtered list is preferred so the keyboard follows what the viewer is
+   * actually looking at — jumping to a channel that the active filters have
+   * hidden would be disorienting. It falls back to the full playlist when the
+   * filters leave nothing to walk through.
+   */
+  const navigableChannels = useMemo(
+    () => (filteredChannels.length > 0 ? filteredChannels : channels),
+    [filteredChannels, channels],
+  )
+
+  /** Moves the selection by `offset` places, wrapping around the ends. */
+  const stepChannel = useCallback(
+    (offset: number) => {
+      if (navigableChannels.length === 0) return
+
+      const index = navigableChannels.findIndex((channel) => channel.id === activeChannel?.id)
+
+      // When the active channel is not in the list (it was filtered out, or
+      // nothing is playing yet), start from the beginning.
+      const nextIndex =
+        index === -1
+          ? offset > 0
+            ? 0
+            : navigableChannels.length - 1
+          : (index + offset + navigableChannels.length) % navigableChannels.length
+
+      selectChannel(navigableChannels[nextIndex])
+    },
+    [navigableChannels, activeChannel?.id, selectChannel],
+  )
+
+  const nextChannel = useCallback(() => stepChannel(1), [stepChannel])
+  const previousChannel = useCallback(() => stepChannel(-1), [stepChannel])
+
+  /** Toggles theater mode — a full-width player with the sidebar collapsed. */
+  const toggleTheaterMode = useCallback(() => {
+    setTheaterMode((current) => {
+      const next = !current
+      saveTheaterMode(next)
+      // Theater mode is about giving the video the whole screen, so the
+      // channel list steps out of the way while it is on.
+      if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        setCollapsed(next)
+      }
+      return next
+    })
+  }, [])
+
+  useKeyboardShortcuts({
+    // The playlist dialog handles its own keys, so the shortcuts stand down
+    // while it is open.
+    enabled: !loaderOpen && !shortcutHelpOpen,
+    playerRef,
+    onNextChannel: nextChannel,
+    onPreviousChannel: previousChannel,
+    onToggleTheater: toggleTheaterMode,
+    onToggleHelp: () => setShortcutHelpOpen((open) => !open),
+  })
+
   // Restore the last watched channel once channels are available.
   const restoredRef = useRef(false)
   useEffect(() => {
@@ -384,6 +463,16 @@ export default function App() {
 
         <button
           type="button"
+          onClick={() => setShortcutHelpOpen(true)}
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+          className="icon-btn hidden sm:inline-flex"
+        >
+          <Keyboard className="h-5 w-5" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setLoaderOpen(true)}
           aria-label="Open playlist manager"
           className="inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white shadow-glow transition-all duration-200 hover:bg-accent-hover active:scale-95"
@@ -449,8 +538,10 @@ export default function App() {
         </aside>
 
         {/* Main stage */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
-          {/* Current channel header */}
+        <main ref={mainRef} className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+          {/* Current channel header — hidden in theater mode, where the player
+              takes the whole stage */}
+          {!theaterMode && (
           <div className="flex items-center gap-3 border-b border-white/10 bg-ink-900/50 px-4 py-3">
             {activeChannel && (
               <>
@@ -504,18 +595,43 @@ export default function App() {
               {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
             </button>
           </div>
+          )}
 
-          {/* Player — sticky on mobile, capped width on desktop */}
-          <div className="bg-ink-950 p-3 sm:p-4 lg:p-6">
-            <div className="mx-auto w-full max-w-5xl">
+          {/* Player — sticky on mobile, capped width on desktop, full width in theater mode */}
+          <div className={theaterMode ? 'bg-ink-950' : 'bg-ink-950 p-3 sm:p-4 lg:p-6'}>
+            <div className={theaterMode ? 'w-full' : 'mx-auto w-full max-w-5xl'}>
+              {/* The player container is `position: fixed` while it is
+                  docked, so it cannot live inside the sticky wrapper below:
+                  that wrapper carries a backdrop-filter, which would make a
+                  fixed child resolve against the wrapper instead of the
+                  viewport. */}
               <div className="sticky top-0 z-20 -mx-3 bg-ink-950/95 px-3 py-2 backdrop-blur sm:-mx-4 sm:px-4 lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
+                {/* Exactly one player is mounted at any time. Only its
+                    container's classes change, so the `<video>` element never
+                    leaves the DOM and playback continues uninterrupted. */}
                 <VideoPlayer
+                  ref={playerRef}
                   channel={activeChannel}
                   onError={handlePlaybackError}
                   proxyMode={proxyMode}
                   onProxyModeChange={changeProxyMode}
+                  onLiveChange={setIsLiveStream}
                 />
               </div>
+
+              {/* Theater mode hides the channel header, so the way out lives
+                  here instead — the `T` key and Escape also work. */}
+              {theaterMode && (
+                <button
+                  type="button"
+                  onClick={toggleTheaterMode}
+                  aria-label="Exit theater mode"
+                  className="absolute right-3 top-3 z-30 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/70 px-2.5 py-1.5 text-xs font-medium text-slate-200 backdrop-blur transition-colors duration-200 hover:bg-black/85 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Exit theater
+                </button>
+              )}
 
               {playbackError && (
                 <p
@@ -595,6 +711,8 @@ export default function App() {
         onLoadDemo={loadDemo}
         onRemovePlaylist={removeSavedPlaylist}
       />
+
+      <ShortcutHelp open={shortcutHelpOpen} onClose={() => setShortcutHelpOpen(false)} />
     </div>
   )
 }

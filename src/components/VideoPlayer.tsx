@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import type { ErrorData, Level } from 'hls.js'
 import {
@@ -20,6 +20,7 @@ import type { Channel, PlaybackError, PlaybackRoute, ProxyMode, QualityLevel } f
 import { PROXY_MODE_LABELS } from '../types'
 import { getProxiedUrl } from '../utils/proxy'
 import { usePlaybackFallback } from '../hooks/usePlaybackFallback'
+import LiveStatus from './LiveStatus'
 
 interface VideoPlayerProps {
   channel: Channel | null
@@ -29,6 +30,22 @@ interface VideoPlayerProps {
   proxyMode?: ProxyMode
   /** Notified when the player changes its proxy mode. */
   onProxyModeChange?: (mode: ProxyMode) => void
+  /** Notified when the stream turns out to be live (or stops being live). */
+  onLiveChange?: (isLive: boolean) => void
+  /** Notified when native picture-in-picture is entered or left. */
+  onPiPChange?: (active: boolean) => void
+}
+
+/**
+ * The player controls that the keyboard shortcuts can drive.
+ *
+ * Exposed imperatively because the shortcuts live at the App level, where
+ * channel navigation and theater mode are also handled.
+ */
+export interface VideoPlayerHandle {
+  togglePlay: () => void
+  toggleMute: () => void
+  toggleFullscreen: () => void
 }
 
 const CONTROLS_HIDE_DELAY = 2800
@@ -114,12 +131,17 @@ function prefersNativeHls(): boolean {
   return isAppleWebKit
 }
 
-export function VideoPlayer({
-  channel,
-  onError,
-  proxyMode,
-  onProxyModeChange,
-}: VideoPlayerProps) {
+export function VideoPlayer(
+  {
+    channel,
+    onError,
+    proxyMode,
+    onProxyModeChange,
+    onLiveChange,
+    onPiPChange,
+  }: VideoPlayerProps,
+  ref: React.Ref<VideoPlayerHandle>,
+) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const hlsRef = useRef<Hls | null>(null)
@@ -491,6 +513,14 @@ export function VideoPlayer({
     else void container.requestFullscreen().catch(() => undefined)
   }, [])
 
+  // Expose the playback controls so the App-level keyboard shortcuts can
+  // drive them without lifting any state out of the player.
+  useImperativeHandle(
+    ref,
+    () => ({ togglePlay, toggleMute, toggleFullscreen }),
+    [togglePlay, toggleMute, toggleFullscreen],
+  )
+
   const togglePiP = useCallback(async () => {
     const video = videoRef.current
     if (!video || !document.pictureInPictureEnabled) return
@@ -503,8 +533,14 @@ export function VideoPlayer({
   }, [])
 
   useEffect(() => {
-    const onEnter = () => setIsPiPActive(true)
-    const onLeave = () => setIsPiPActive(false)
+    const onEnter = () => {
+      setIsPiPActive(true)
+      onPiPChange?.(true)
+    }
+    const onLeave = () => {
+      setIsPiPActive(false)
+      onPiPChange?.(false)
+    }
     const video = videoRef.current
     if (!video) return
     video.addEventListener('enterpictureinpicture', onEnter)
@@ -513,7 +549,7 @@ export function VideoPlayer({
       video.removeEventListener('enterpictureinpicture', onEnter)
       video.removeEventListener('leavepictureinpicture', onLeave)
     }
-  }, [])
+  }, [onPiPChange])
 
   const setQuality = useCallback((level: number) => {
     const hls = hlsRef.current
@@ -578,7 +614,8 @@ export function VideoPlayer({
   return (
     <div
       ref={containerRef}
-      className="group relative aspect-video w-full overflow-hidden rounded-xl bg-black shadow-2xl ring-1 ring-white/10"
+      data-testid="video-player"
+      className="group relative overflow-hidden bg-black ring-1 ring-white/10 aspect-video w-full rounded-xl shadow-2xl"
       onMouseMove={showControlsTemporarily}
       onMouseLeave={() => isPlaying && !showSettings && setShowControls(false)}
     >
@@ -590,25 +627,31 @@ export function VideoPlayer({
         controls={false}
       />
 
-      {/* Proxy mode badge — cycles auto → proxy → direct */}
-      <button
-        type="button"
-        onClick={cycleProxyMode}
-        aria-label={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]}. Click to change.`}
-        title={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]} (click to cycle)`}
-        className={`absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur transition-colors duration-200 ${
-          effectiveMode === 'proxy'
-            ? 'border-accent/50 bg-accent/25 text-white'
-            : effectiveMode === 'direct'
-              ? 'border-white/15 bg-black/60 text-slate-300 hover:text-white'
-              : 'border-white/15 bg-black/60 text-slate-200 hover:text-white'
-        }`}
-      >
-        <Globe
-          className={`h-3 w-3 ${effectiveMode === 'proxy' ? 'text-accent' : 'text-slate-400'}`}
-        />
-        {proxyBadge}
-      </button>
+      {/* Status badges — the proxy mode and the live indicator sit side by
+          side. They are siblings rather than nested, since a button inside a
+          button is invalid markup. */}
+      <div className="absolute left-2.5 top-2.5 z-10 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={cycleProxyMode}
+          aria-label={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]}. Click to change.`}
+          title={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]} (click to cycle)`}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur transition-colors duration-200 ${
+            effectiveMode === 'proxy'
+              ? 'border-accent/50 bg-accent/25 text-white'
+              : effectiveMode === 'direct'
+                ? 'border-white/15 bg-black/60 text-slate-300 hover:text-white'
+                : 'border-white/15 bg-black/60 text-slate-200 hover:text-white'
+          }`}
+        >
+          <Globe
+            className={`h-3 w-3 ${effectiveMode === 'proxy' ? 'text-accent' : 'text-slate-400'}`}
+          />
+          {proxyBadge}
+        </button>
+
+        <LiveStatus hlsRef={hlsRef} videoRef={videoRef} onLiveChange={onLiveChange} />
+      </div>
 
       {/* Fallback notice while auto mode escalates to the proxy */}
       {fallback.isFallingBack && (
@@ -626,6 +669,7 @@ export function VideoPlayer({
           type="button"
           onClick={togglePlay}
           aria-label={isPlaying ? 'Pause' : 'Play'}
+          tabIndex={-1}
           className="absolute inset-0 cursor-pointer focus:outline-none"
         />
       )}
@@ -682,7 +726,11 @@ export function VideoPlayer({
             aria-label={isPlaying ? 'Pause' : 'Play'}
             className="icon-btn hover:bg-white/15"
           >
-            {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
+            {isPlaying ? (
+              <Pause className="h-5 w-5" />
+            ) : (
+              <Play className="h-5 w-5" />
+            )}
           </button>
 
           <button
@@ -699,15 +747,15 @@ export function VideoPlayer({
           </button>
 
           <input
-            type="range"
-            className="slider hidden w-24 sm:block"
-            min={0}
-            max={1}
-            step={0.01}
-            value={isMuted ? 0 : volume}
-            onChange={(event) => changeVolume(Number(event.target.value))}
-            aria-label="Volume"
-          />
+              type="range"
+              className="slider hidden w-24 sm:block"
+              min={0}
+              max={1}
+              step={0.01}
+              value={isMuted ? 0 : volume}
+              onChange={(event) => changeVolume(Number(event.target.value))}
+              aria-label="Volume"
+            />
 
           <div className="flex-1" />
 
@@ -780,4 +828,4 @@ export function VideoPlayer({
   )
 }
 
-export default VideoPlayer
+export default forwardRef(VideoPlayer)
