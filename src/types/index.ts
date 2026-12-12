@@ -97,3 +97,20 @@ export const PROXY_MODE_LABELS: Record<ProxyMode, string> = {
  * - `offline`  — the origin failed, timed out, or refused the connection
  */
 export type ChannelStatus = 'unknown' | 'checking' | 'online' | 'offline'
+
+/**
+ * The live-edge state of the currently playing stream.
+ *
+ * Only meaningful for HLS streams played through hls.js — the browser exposes
+ * no live-edge API for the native Safari/iOS path.
+ */
+export interface LiveStatus {
+  /** True when the playlist is live (no `#EXT-X-ENDLIST` was seen). */
+  isLive: boolean
+  /** Whole seconds behind the live edge. */
+  latencySeconds: number
+  /** True when the viewer has fallen behind the live edge. */
+  isBehind: boolean
+  /** The threshold beyond which the badge turns gray. */
+  threshold: number
+}
