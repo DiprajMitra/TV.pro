@@ -7,7 +7,13 @@
  * stream.
  */
 
-/** Threshold used when the server tells us nothing about its hold-back. */
+/**
+ * Threshold used when the server tells us nothing about its hold-back.
+ *
+ * Matches hls.js's own default sync distance, so a stream that says nothing
+ * is judged against the same yardstick hls.js uses to keep the viewer in
+ * place.
+ */
 export const DEFAULT_TARGET_LATENCY_SECONDS = 10
 
 /**
@@ -20,24 +26,31 @@ export const DEFAULT_TARGET_LATENCY_SECONDS = 10
 export const MIN_THRESHOLD_SECONDS = 5
 
 /**
- * How many target durations of slack to allow before calling the viewer
- * "behind live".
+ * How many extra target durations of drift are tolerated before the viewer
+ * counts as "behind live".
  *
- * hls.js's own `maxLatency` is `Infinity` by default
- * (`liveMaxLatencyDurationCount` defaults to `Infinity`), so it cannot be used
- * as a threshold. We compute our own instead of configuring
- * `liveMaxLatencyDuration`, because that setting also feeds hls.js's internal
- * playback-rate controller — the threshold here is display-only.
+ * The threshold is the distance hls.js intends to keep from the live edge
+ * (`hls.targetLatency`) plus this margin. hls.js's `targetLatency` is
+ * already the right yardstick: it is the playlist's `HOLD-BACK` when the
+ * server declares one, and otherwise `liveSyncDurationCount` (3) times the
+ * target duration.
+ *
+ * The margin has to exist at all, because `hls.latency` is the *measured*
+ * distance from the edge while `targetLatency` is the *intended* one, and
+ * the two never agree exactly — the viewer is normally a little behind the
+ * intent, and the badge would otherwise sit gray the whole time. Half a
+ * target duration is enough to cover that gap without hiding a real drift:
+ * the viewer who falls a full segment behind the intent is genuinely behind.
  */
-export const TARGET_DURATION_MULTIPLIER = 3
+export const TARGET_DURATION_MULTIPLIER = 0.5
 
 /**
  * Computes how far behind the live edge the viewer may drift before the
  * badge turns gray.
  *
  * @param targetLatency  The distance hls.js intends to keep behind the edge
- *                       (`HOLD-BACK` / `PART-HOLD-BACK`), or null when the
- *                       server has not said.
+ *                       (`HOLD-BACK` / `PART-HOLD-BACK`, or the configured
+ *                       live-sync distance), or null when it is unknown.
  * @param targetDuration The playlist's target duration in seconds.
  */
 export function computeLiveThreshold(
