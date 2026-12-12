@@ -37,19 +37,21 @@ immediately.
 │   ├── components/
 │   │   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
 │   │   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
-│   │   ├── ChannelSidebar.tsx    # Search, category pills, scrolling channel list
+│   │   ├── ChannelSidebar.tsx    # Search, status controls, category pills, channel list
 │   │   ├── PlaylistLoader.tsx    # URL / file / demo loader dialog
 │   │   └── VideoPlayer.tsx       # hls.js integration + custom controls
 │   ├── data/
 │   │   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
 │   ├── hooks/
-│   │   └── usePlaybackFallback.ts # Decides when to escalate direct → proxy
+│   │   ├── usePlaybackFallback.ts # Decides when to escalate direct → proxy
+│   │   └── useStreamStatus.ts     # Batched probe state + abort orchestration
 │   ├── types/
 │   │   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
 │   ├── utils/
 │   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
 │   │   ├── proxy.ts              # getProxiedUrl / isProxiedUrl helpers
-│   │   └── storage.ts            # localStorage persistence
+│   │   ├── storage.ts            # localStorage persistence
+│   │   └── streamStatus.ts       # Concurrent HEAD/GET probe engine
 │   ├── App.tsx                   # Layout, state, playlist loading
 │   ├── index.css                 # Tailwind layers + component classes
 │   └── main.tsx
@@ -79,6 +81,25 @@ immediately.
 - Category pills built from `group-title`, with per-category counts.
 - Favourites toggle, persisted to `localStorage`, plus a favourites-only filter.
 - Channel artwork falls back to a neutral glyph if the image fails to load.
+
+### Check stream status
+- A **Check status** button probes every channel in the playlist and marks each one
+  with a green (online) or red (offline) dot. The button doubles as **Cancel**
+  while a run is in flight, and a progress bar shows how far along it is.
+- A **Hide offline** switch, next to the search bar, filters the dead channels out
+  of the list. It stays disabled until a check has produced at least one verdict.
+- Probes run five at a time with a 4-second timeout each, so the browser never
+  freezes even on a large playlist.
+
+Every probe goes through the CORS proxy. A direct browser request to an IPTV
+origin fails with a CORS error that the browser reports identically to a dead
+stream, so probing directly would mark nearly every healthy channel as offline.
+The Worker always answers with `Access-Control-Allow-Origin` and preserves the
+upstream status code, which makes it the only source of an accurate verdict.
+
+Only the *Hide offline* preference is persisted. Live stream status changes
+constantly, so a cached verdict from hours ago would be misleading — the dots
+reset on reload, and on a new playlist or a proxy-mode change.
 
 ### Video player
 - hls.js for `.m3u8`, with native `<video>` playback as the fallback (MP4/WebM
