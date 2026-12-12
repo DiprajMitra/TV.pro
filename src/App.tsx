@@ -6,6 +6,7 @@ import {
   Keyboard,
   ListVideo,
   Menu,
+  PictureInPicture2,
   RefreshCw,
   Rss,
   Star,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react'
 import VideoPlayer from './components/VideoPlayer'
 import type { VideoPlayerHandle } from './components/VideoPlayer'
+import MiniPlayer from './components/MiniPlayer'
 import ChannelSidebar from './components/ChannelSidebar'
 import ChannelListItem from './components/ChannelListItem'
 import PlaylistLoader from './components/PlaylistLoader'
@@ -64,13 +66,25 @@ export default function App() {
   const [hideOffline, setHideOffline] = useState(false)
   const [theaterMode, setTheaterMode] = useState(false)
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false)
-  const [, setIsLiveStream] = useState(false)
+  const [isLiveStream, setIsLiveStream] = useState(false)
+  const [miniPlayerEnabled, setMiniPlayerEnabled] = useState(false)
+  const [playerOutOfView, setPlayerOutOfView] = useState(false)
+  const [pipActive, setPiPActive] = useState(false)
 
   /** The player's imperative handle, used by the keyboard shortcuts. */
   const playerRef = useRef<VideoPlayerHandle>(null)
 
   /** The scrolling main column, used as the observer's root. */
   const mainRef = useRef<HTMLElement>(null)
+
+  /**
+   * A sentinel that stays in the flow just below the player.
+   *
+   * The player itself becomes `position: fixed` in mini mode, and a fixed
+   * element no longer scrolls — so observing it would fire once and never
+   * again. This sentinel keeps moving, which keeps the observer working.
+   */
+  const playerSentinelRef = useRef<HTMLDivElement>(null)
 
 
   /** Stream status per channel id, plus the batch probe runner. */
@@ -372,6 +386,52 @@ export default function App() {
     onToggleHelp: () => setShortcutHelpOpen((open) => !open),
   })
 
+  /**
+   * Whether the player should be docked in the corner.
+   *
+   * It appears when the viewer pins it, and on its own once the main player
+   * has scrolled out of view. Native picture-in-picture makes the corner box
+   * redundant, so it steps aside for it.
+   */
+  const miniActive = (miniPlayerEnabled || playerOutOfView) && !pipActive
+
+  /** Brings the player back into the page and clears the pinned state. */
+  const expandPlayer = useCallback(() => {
+    setMiniPlayerEnabled(false)
+    setPlayerOutOfView(false)
+    mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [])
+
+  /** Toggles the pinned mini player. */
+  const toggleMiniPlayer = useCallback(() => {
+    setMiniPlayerEnabled((current) => {
+      const next = !current
+      if (next) setPlayerOutOfView(false)
+      return next
+    })
+  }, [])
+
+  // Watch the sentinel to notice when the main player scrolls away.
+  useEffect(() => {
+    const sentinel = playerSentinelRef.current
+    const root = mainRef.current
+    if (!sentinel || !root) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1]
+        if (!entry) return
+        setPlayerOutOfView(!entry.isIntersecting)
+      },
+      // Fire once the player has genuinely scrolled past, rather than the
+      // moment its bottom edge peeks out.
+      { root, rootMargin: '0px 0px -40% 0px', threshold: 0 },
+    )
+
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [])
+
   // Restore the last watched channel once channels are available.
   const restoredRef = useRef(false)
   useEffect(() => {
@@ -459,6 +519,17 @@ export default function App() {
               {favoriteCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleMiniPlayer}
+          aria-pressed={miniPlayerEnabled}
+          aria-label="Mini player"
+          title="Pin the player to the corner"
+          className={`icon-btn relative ${miniPlayerEnabled ? 'text-accent' : ''}`}
+        >
+          <PictureInPicture2 className="h-5 w-5" />
         </button>
 
         <button
@@ -616,8 +687,25 @@ export default function App() {
                   proxyMode={proxyMode}
                   onProxyModeChange={changeProxyMode}
                   onLiveChange={setIsLiveStream}
+                  onPiPChange={setPiPActive}
+                  mini={miniActive}
+                  placeholder={
+                    miniActive ? (
+                      <MiniPlayer
+                        channel={activeChannel}
+                        isLive={isLiveStream}
+                        onExpand={expandPlayer}
+                      />
+                    ) : null
+                  }
+                  onExpand={expandPlayer}
                 />
               </div>
+
+              {/* A marker that stays in the flow just below the player. It
+                  keeps moving while the player is docked, which is what lets
+                  the observer notice when the player scrolls away. */}
+              <div ref={playerSentinelRef} aria-hidden="true" className="h-px w-full" />
 
               {/* Theater mode hides the channel header, so the way out lives
                   here instead — the `T` key and Escape also work. */}

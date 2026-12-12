@@ -34,6 +34,18 @@ interface VideoPlayerProps {
   onLiveChange?: (isLive: boolean) => void
   /** Notified when native picture-in-picture is entered or left. */
   onPiPChange?: (active: boolean) => void
+  /** Renders the player as a small floating box in the corner. */
+  mini?: boolean
+  /**
+   * Shown in the player's place in the page flow while it is docked.
+   *
+   * It lives inside the player component so the docked box and the slot it
+   * vacates stay in the same subtree — the `<video>` element never leaves
+   * the DOM, so playback and audio are uninterrupted.
+   */
+  placeholder?: React.ReactNode
+  /** Called when the mini player is expanded back into the page. */
+  onExpand?: () => void
 }
 
 /**
@@ -139,11 +151,16 @@ export function VideoPlayer(
     onProxyModeChange,
     onLiveChange,
     onPiPChange,
+    mini = false,
+    placeholder,
+    onExpand,
   }: VideoPlayerProps,
   ref: React.Ref<VideoPlayerHandle>,
 ) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  /** The element that holds the player's place in the page flow. */
+  const stageRef = useRef<HTMLDivElement>(null)
   const hlsRef = useRef<Hls | null>(null)
   const hideTimerRef = useRef<number | null>(null)
 
@@ -507,11 +524,14 @@ export function VideoPlayer(
   }, [])
 
   const toggleFullscreen = useCallback(() => {
-    const container = containerRef.current
-    if (!container) return
+    // In mini mode the container is a 288px box in the corner — fullscreening
+    // it would be pointless. The stage placeholder takes its place in the
+    // flow, so that is what gets fullscreened instead.
+    const target = mini ? stageRef.current : containerRef.current
+    if (!target) return
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
-    else void container.requestFullscreen().catch(() => undefined)
-  }, [])
+    else void target.requestFullscreen().catch(() => undefined)
+  }, [mini])
 
   // Expose the playback controls so the App-level keyboard shortcuts can
   // drive them without lifting any state out of the player.
@@ -613,15 +633,29 @@ export function VideoPlayer(
 
   return (
     <div
+      ref={stageRef}
+      data-testid="video-stage"
+      className="relative w-full"
+    >
+    {placeholder}
+    <div
       ref={containerRef}
       data-testid="video-player"
-      className="group relative overflow-hidden bg-black ring-1 ring-white/10 aspect-video w-full rounded-xl shadow-2xl"
+      data-mini={mini ? 'true' : 'false'}
+      className={`group relative overflow-hidden bg-black ring-1 ring-white/10 ${
+        mini
+          ? // In mini mode the container itself becomes the floating box. The
+            // <video> never leaves the DOM, so playback and audio continue
+            // uninterrupted.
+            'fixed bottom-4 right-4 z-50 aspect-video w-72 rounded-xl shadow-2xl'
+          : 'aspect-video w-full rounded-xl shadow-2xl'
+      }`}
       onMouseMove={showControlsTemporarily}
       onMouseLeave={() => isPlaying && !showSettings && setShowControls(false)}
     >
       <video
         ref={videoRef}
-        className="h-full w-full bg-black object-contain"
+        className={`h-full w-full bg-black ${mini ? 'object-cover' : 'object-contain'}`}
         playsInline
         autoPlay
         controls={false}
@@ -669,6 +703,8 @@ export function VideoPlayer(
           type="button"
           onClick={togglePlay}
           aria-label={isPlaying ? 'Pause' : 'Play'}
+          // Kept out of the tab order: if it held focus, the space bar would
+          // both toggle playback here and re-activate this button.
           tabIndex={-1}
           className="absolute inset-0 cursor-pointer focus:outline-none"
         />
@@ -715,18 +751,24 @@ export function VideoPlayer(
 
       {/* Control bar */}
       <div
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-3 pb-3 pt-10 transition-opacity duration-300 ${
-          showControls || !isPlaying ? 'opacity-100' : 'pointer-events-none opacity-0'
-        }`}
+        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent transition-opacity duration-300 ${
+          mini ? 'px-2 pb-2 pt-8' : 'px-3 pb-3 pt-10'
+        } ${showControls || !isPlaying ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       >
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={togglePlay}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="icon-btn hover:bg-white/15"
+            className={`icon-btn hover:bg-white/15 ${mini ? 'h-7 w-7' : ''}`}
           >
-            {isPlaying ? (
+            {mini ? (
+              isPlaying ? (
+                <Pause className="h-4 w-4" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )
+            ) : isPlaying ? (
               <Pause className="h-5 w-5" />
             ) : (
               <Play className="h-5 w-5" />
@@ -737,16 +779,18 @@ export function VideoPlayer(
             type="button"
             onClick={toggleMute}
             aria-label={isMuted || volume === 0 ? 'Unmute' : 'Mute'}
-            className="icon-btn hover:bg-white/15"
+            className={`icon-btn hover:bg-white/15 ${mini ? 'h-7 w-7' : ''}`}
           >
             {isMuted || volume === 0 ? (
-              <VolumeX className="h-5 w-5" />
+              <VolumeX className={mini ? 'h-4 w-4' : 'h-5 w-5'} />
             ) : (
-              <Volume2 className="h-5 w-5" />
+              <Volume2 className={mini ? 'h-4 w-4' : 'h-5 w-5'} />
             )}
           </button>
 
-          <input
+          {/* The volume slider and the quality menu do not fit in the mini box */}
+          {!mini && (
+            <input
               type="range"
               className="slider hidden w-24 sm:block"
               min={0}
@@ -756,10 +800,11 @@ export function VideoPlayer(
               onChange={(event) => changeVolume(Number(event.target.value))}
               aria-label="Volume"
             />
+          )}
 
           <div className="flex-1" />
 
-          {levels.length > 1 && (
+          {!mini && levels.length > 1 && (
             <div className="relative">
               <button
                 type="button"
@@ -803,7 +848,7 @@ export function VideoPlayer(
             </div>
           )}
 
-          {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+          {typeof document !== 'undefined' && document.pictureInPictureEnabled && !mini && (
             <button
               type="button"
               onClick={togglePiP}
@@ -814,16 +859,31 @@ export function VideoPlayer(
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            className="icon-btn hover:bg-white/15"
-          >
-            {isFullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
-          </button>
+          {mini ? (
+            // Fullscreening the 288px box would be pointless, so the button
+            // expands the player back into the page instead.
+            <button
+              type="button"
+              onClick={onExpand}
+              aria-label="Expand player"
+              title="Back to the full player"
+              className="icon-btn h-7 w-7 hover:bg-white/15"
+            >
+              <Maximize className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              className="icon-btn hover:bg-white/15"
+            >
+              {isFullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
+            </button>
+          )}
         </div>
       </div>
+    </div>
     </div>
   )
 }
