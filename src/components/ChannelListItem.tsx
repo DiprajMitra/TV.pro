@@ -31,6 +31,7 @@ function ChannelListItemComponent({
         type="button"
         onClick={() => onSelect(channel)}
         aria-current={isActive ? 'true' : undefined}
+        data-testid="channel-item"
         className="flex min-w-0 flex-1 items-center gap-3 text-left"
       >
         <span className="relative">

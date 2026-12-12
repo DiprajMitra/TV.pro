@@ -642,13 +642,18 @@ export function VideoPlayer(
       ref={containerRef}
       data-testid="video-player"
       data-mini={mini ? 'true' : 'false'}
-      className={`group relative overflow-hidden bg-black ring-1 ring-white/10 ${
+      className={`group overflow-hidden bg-black ring-1 ring-white/10 ${
         mini
           ? // In mini mode the container itself becomes the floating box. The
             // <video> never leaves the DOM, so playback and audio continue
             // uninterrupted.
+            //
+            // The positioning class belongs to the mode rather than being
+            // shared: `relative` and `fixed` have the same specificity, so
+            // carrying both would leave the winner up to Tailwind's output
+            // order.
             'fixed bottom-4 right-4 z-50 aspect-video w-72 rounded-xl shadow-2xl'
-          : 'aspect-video w-full rounded-xl shadow-2xl'
+          : 'relative aspect-video w-full rounded-xl shadow-2xl'
       }`}
       onMouseMove={showControlsTemporarily}
       onMouseLeave={() => isPlaying && !showSettings && setShowControls(false)}

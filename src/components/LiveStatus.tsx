@@ -129,6 +129,8 @@ export function LiveStatus({ hlsRef, videoRef, onLiveChange }: LiveStatusProps) 
         role="status"
         aria-live="polite"
         data-testid="live-badge"
+        data-latency={status.latencySeconds}
+        data-threshold={status.threshold}
         title={
           status.isBehind
             ? `${status.latencySeconds}s behind the live edge`
