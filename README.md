@@ -42,6 +42,8 @@ immediately.
 │   │   └── VideoPlayer.tsx       # hls.js integration + custom controls
 │   ├── data/
 │   │   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
+│   ├── hooks/
+│   │   └── usePlaybackFallback.ts # Decides when to escalate direct → proxy
 │   ├── types/
 │   │   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
 │   ├── utils/
@@ -90,6 +92,29 @@ immediately.
   an `http://` stream is loaded on an `https://` page.
 - One automatic recovery attempt is made for network and media errors before the
   error is surfaced.
+- **Smart proxy fallback** — a fatal network error on the direct URL
+  automatically retries the stream through the Cloudflare Worker, with no user
+  action needed. See [Playback modes](#playback-modes).
+
+### Playback modes
+
+The player header shows a **proxy mode badge** that cycles
+`Auto → Force Proxy → Direct` on click, and the same choice is available in
+the playlist dialog. The selection is persisted in `localStorage`.
+
+| Mode      | Behaviour                                                                  |
+| --------- | -------------------------------------------------------------------------- |
+| `Auto`    | Try the direct URL first. On a fatal network error, retry via the proxy.   |
+| `Proxy`   | Always route playlist and stream requests through the Worker.                |
+| `Direct`  | Never use the proxy — a CORS-blocked channel fails with an error, as asked. |
+
+In `Auto` mode a channel that works directly is **never** proxied. When the
+fallback kicks in the badge reads `Auto → Proxy` and a notice appears over the
+player while the proxy attempt is in flight.
+
+Only *network* and *manifest* errors escalate — decode failures are not caused
+by CORS, so retrying them through a proxy would add latency without fixing
+anything.
 
 > **Note on native vs. hls.js playback.** Chromium and Firefox answer
 > `canPlayType('application/vnd.apple.mpegurl')` with `"maybe"` but have no
@@ -123,14 +148,19 @@ wrangler deploy
 The app expects it at `https://play.dipraj-mitra123.workers.dev/` (see
 `PROXY_BASE` in `src/utils/proxy.ts`).
 
-Toggle it from the header globe icon or the **Route through CORS proxy** switch
-in the playlist dialog. When enabled:
+Toggle it from the header globe icon, the proxy mode badge in the player, or
+the **CORS proxy** selector in the playlist dialog. When the proxy is used:
 
 - The playlist is fetched via `GET {PROXY_BASE}?url={encoded}`.
 - Relative URLs inside the playlist are resolved against the **original** target,
   not the proxy URL.
 - Stream URLs are wrapped so hls.js pulls segments through the proxy.
-- URLs the worker already rewrote are left alone, so nothing is double-wrapped.
+- URLs the worker already rewrote are left alone, so nothing is double-wrapped
+  — `getProxiedUrl()` is idempotent.
+
+In `Auto` mode the playlist itself is fetched directly and only individual
+streams escalate to the proxy on failure. In `Force Proxy` mode the playlist is
+fetched through the Worker as well.
 
 ## Notes on real playlists
 
