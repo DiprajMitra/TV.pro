@@ -1,0 +1,85 @@
+import type { PlaylistSource } from '../types'
+
+const PLAYLIST_KEY = 'tvpro.playlists.v1'
+const FAVORITES_KEY = 'tvpro.favorites.v1'
+const LAST_CHANNEL_KEY = 'tvpro.lastChannel.v1'
+
+function readJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return fallback
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+function writeJson(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // Storage can be unavailable (private mode / quota). Failing silently is correct here:
+    // the feature is a convenience, not a correctness requirement.
+  }
+}
+
+/** Recently used playlist sources, newest first. */
+export function loadPlaylists(): PlaylistSource[] {
+  const playlists = readJson<PlaylistSource[]>(PLAYLIST_KEY, [])
+  return Array.isArray(playlists) ? playlists : []
+}
+
+export function savePlaylists(playlists: PlaylistSource[]): void {
+  writeJson(PLAYLIST_KEY, playlists)
+}
+
+/** Add or update a playlist source, keeping the list capped and unique by URL. */
+export function upsertPlaylist(
+  playlists: PlaylistSource[],
+  source: Omit<PlaylistSource, 'addedAt'> & { addedAt?: number },
+): PlaylistSource[] {
+  const existing = playlists.find((p) => p.url === source.url)
+  const entry: PlaylistSource = {
+    id: source.id || `pl-${source.url}`,
+    label: source.label,
+    url: source.url,
+    addedAt: existing?.addedAt ?? source.addedAt ?? Date.now(),
+  }
+
+  const rest = playlists.filter((p) => p.url !== source.url)
+  return [entry, ...rest].slice(0, 10)
+}
+
+export function removePlaylist(playlists: PlaylistSource[], id: string): PlaylistSource[] {
+  return playlists.filter((p) => p.id !== id)
+}
+
+/** Channel ids marked as favourites. */
+export function loadFavorites(): string[] {
+  const favorites = readJson<string[]>(FAVORITES_KEY, [])
+  return Array.isArray(favorites) ? favorites : []
+}
+
+export function saveFavorites(favorites: string[]): void {
+  writeJson(FAVORITES_KEY, favorites)
+}
+
+export function loadLastChannel(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage.getItem(LAST_CHANNEL_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function saveLastChannel(channelId: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(LAST_CHANNEL_KEY, channelId)
+  } catch {
+    // ignore
+  }
+}

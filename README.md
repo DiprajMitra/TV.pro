@@ -1,0 +1,109 @@
+# TV.Pro — IPTV / M3U Playlist Player
+
+A modern, responsive web-based IPTV player. Paste a playlist URL or drop in a
+local `.m3u` file, then browse, search and watch live streams in the browser.
+
+## Getting started
+
+```bash
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and click **Playlists → Load demo playlist** to try it
+immediately.
+
+| Script              | Purpose                        |
+| ------------------- | ------------------------------ |
+| `npm run dev`       | Start the Vite dev server      |
+| `npm run build`     | Typecheck + production build  |
+| `npm run preview`   | Serve the production build     |
+| `npm run typecheck` | TypeScript only, no emit       |
+
+## Tech stack
+
+- **React 18** + **TypeScript** + **Vite 5**
+- **Tailwind CSS 3** — dark-mode-first, cinema palette
+- **lucide-react** — icon set (no emoji used as icons)
+- **hls.js** — HLS playback, loaded on demand only when an `.m3u8` stream plays
+
+## Project structure
+
+```
+src/
+├── components/
+│   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
+│   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
+│   ├── ChannelSidebar.tsx    # Search, category pills, scrolling channel list
+│   ├── PlaylistLoader.tsx    # URL / file / demo loader dialog
+│   └── VideoPlayer.tsx       # hls.js integration + custom controls
+├── data/
+│   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
+├── hooks/
+├── types/
+│   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
+├── utils/
+│   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
+│   └── storage.ts            # localStorage persistence
+├── App.tsx                   # Layout, state, playlist loading
+├── index.css                 # Tailwind layers + component classes
+└── main.tsx
+```
+
+## Features
+
+### Playlist input
+- Remote `.m3u` / `.m3u8` URL, or a local file via the file picker.
+- Recent playlist URLs are remembered in `localStorage` (last 10).
+- A built-in demo playlist and two public starter playlists are one click away.
+
+### M3U parser (`src/utils/m3uParser.ts`)
+- Handles `#EXTM3U`, `#EXTINF`, `#EXTGRP` and ignores unknown directives.
+- Extracts `name`, `url`, `tvg-logo`, `group-title`, `tvg-id`, plus any other
+  `tvg-*` attributes verbatim.
+- Resolves relative stream and logo URLs against the playlist URL.
+- Quoted attribute values containing commas are parsed correctly.
+- Duplicate `tvg-id` values are disambiguated; entries missing metadata fall back
+  to a slugged id.
+- Malformed entries are skipped and reported through `warnings` rather than
+  throwing.
+
+### Channel sidebar
+- Live search across channel name and group.
+- Category pills built from `group-title`, with per-category counts.
+- Favourites toggle, persisted to `localStorage`, plus a favourites-only filter.
+- Channel artwork falls back to a neutral glyph if the image fails to load.
+
+### Video player
+- hls.js for `.m3u8`, with native `<video>` playback as the fallback (MP4/WebM
+  sources, and Safari/iOS which have a reliable native HLS pipeline).
+- Controls: play/pause, mute, volume slider, quality selector, picture-in-picture
+  and fullscreen. The bar auto-hides during playback.
+- Quality menu lists the levels the manifest actually advertises.
+- Buffering spinner while the stream loads.
+- Distinct error states with a **Retry** button: network failure, manifest
+  unavailable, unsupported format, decode error, and a mixed-content warning when
+  an `http://` stream is loaded on an `https://` page.
+- One automatic recovery attempt is made for network and media errors before the
+  error is surfaced.
+
+> **Note on native vs. hls.js playback.** Chromium and Firefox answer
+> `canPlayType('application/vnd.apple.mpegurl')` with `"maybe"` but have no
+> usable native HLS demuxer. The player therefore selects the native path only
+> on Safari/iOS and routes everything else through hls.js — which is also what
+> makes quality-level selection and reliable error reporting possible.
+
+## Layout
+
+- **Desktop (≥1024px)** — split view: a collapsible 340px sidebar on the left,
+  player and current-channel header on the right.
+- **Mobile** — stacked layout with the player sticky at the top and the channel
+  list scrolling below it. Categories and search are available in a slide-over
+  drawer.
+
+## Notes on real playlists
+
+Browsers enforce CORS on playlist and segment requests. If a provider does not
+send `Access-Control-Allow-Origin`, the fetch fails and the app reports it
+rather than silently hanging. Demo channels are public HLS test streams from
+Mux and are not real television channels.

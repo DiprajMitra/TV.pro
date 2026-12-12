@@ -1,0 +1,490 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  ListVideo,
+  Menu,
+  RefreshCw,
+  Rss,
+  Star,
+  Tv as TvIcon,
+  X,
+} from 'lucide-react'
+import VideoPlayer from './components/VideoPlayer'
+import ChannelSidebar from './components/ChannelSidebar'
+import ChannelListItem from './components/ChannelListItem'
+import PlaylistLoader from './components/PlaylistLoader'
+import type { Channel, ParsedPlaylist, PlaybackError, PlaylistSource } from './types'
+import { parseM3U } from './utils/m3uParser'
+import {
+  loadFavorites,
+  loadLastChannel,
+  loadPlaylists,
+  removePlaylist,
+  saveFavorites,
+  saveLastChannel,
+  savePlaylists,
+  upsertPlaylist,
+} from './utils/storage'
+import { DEMO_PLAYLIST } from './data/demoPlaylist'
+
+export default function App() {
+  const [channels, setChannels] = useState<Channel[]>([])
+  const [playlistMeta, setPlaylistMeta] = useState<Omit<ParsedPlaylist, 'channels'>>({
+    totalEntries: 0,
+    warnings: [],
+  })
+  const [activeChannel, setActiveChannel] = useState<Channel | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeGroup, setActiveGroup] = useState('All')
+  const [favorites, setFavorites] = useState<Set<string>>(new Set())
+  const [playlists, setPlaylists] = useState<PlaylistSource[]>([])
+  const [isLoading, setIsLoading] = useState(false)
+  const [playlistError, setPlaylistError] = useState<string | null>(null)
+  const [loaderOpen, setLoaderOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [playbackError, setPlaybackError] = useState<PlaybackError | null>(null)
+  const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
+
+  /** Adapter so the player's (error) => void callback can drive React state. */
+  const handlePlaybackError = useCallback((error: PlaybackError) => {
+    setPlaybackError(error)
+  }, [])
+
+  const sidebarRef = useRef<HTMLDivElement>(null)
+
+  // Hydrate persisted state once on mount.
+  useEffect(() => {
+    setFavorites(new Set(loadFavorites()))
+    setPlaylists(loadPlaylists())
+  }, [])
+
+  /** Parses playlist text and installs the resulting channels. */
+  const applyPlaylist = useCallback((text: string, sourceUrl?: string) => {
+    const parsed = parseM3U(text, sourceUrl)
+
+    if (parsed.channels.length === 0) {
+      setPlaylistError(
+        'No playable channels were found in that playlist. Check that the file contains #EXTINF entries.',
+      )
+      return false
+    }
+
+    setChannels(parsed.channels)
+    setPlaylistMeta({ totalEntries: parsed.totalEntries, warnings: parsed.warnings })
+    setPlaylistError(null)
+    setSearchQuery('')
+    setActiveGroup('All')
+    setShowFavoritesOnly(false)
+    setSidebarOpen(false)
+
+    // Auto-select the first channel so the player is never empty on desktop.
+    setActiveChannel((current) => {
+      if (current && parsed.channels.some((c) => c.id === current.id)) return current
+      return parsed.channels[0]
+    })
+
+    return true
+  }, [])
+
+  /** Loads the demo playlist bundled with the app. */
+  const loadDemo = useCallback(() => {
+    applyPlaylist(DEMO_PLAYLIST)
+    setLoaderOpen(false)
+  }, [applyPlaylist])
+
+  /** Fetches a remote playlist URL. */
+  const loadFromUrl = useCallback(
+    async (url: string) => {
+      setIsLoading(true)
+      setPlaylistError(null)
+
+      try {
+        const response = await fetch(url, { mode: 'cors' })
+
+        if (!response.ok) {
+          throw new Error(`Server responded with ${response.status} ${response.statusText}`)
+        }
+
+        const text = await response.text()
+
+        if (!text.includes('#EXT')) {
+          throw new Error('That URL did not return an M3U playlist.')
+        }
+
+        if (applyPlaylist(text, url)) {
+          setPlaylists((current) => {
+            const next = upsertPlaylist(current, {
+              id: `pl-${url}`,
+              label: new URL(url).hostname,
+              url,
+            })
+            savePlaylists(next)
+            return next
+          })
+          setLoaderOpen(false)
+        }
+      } catch (error) {
+        const message =
+          error instanceof TypeError
+            ? 'Could not reach that URL. The server may block cross-origin (CORS) requests from the browser.'
+            : error instanceof Error
+              ? error.message
+              : 'Unknown error while loading the playlist.'
+        setPlaylistError(message)
+      } finally {
+        setIsLoading(false)
+      }
+    },
+    [applyPlaylist],
+  )
+
+  /** Reads a locally uploaded .m3u file. */
+  const loadFromFile = useCallback(
+    async (file: File) => {
+      setIsLoading(true)
+      setPlaylistError(null)
+
+      try {
+        const text = await file.text()
+        if (applyPlaylist(text)) {
+          setPlaylists((current) => {
+            const next = upsertPlaylist(current, {
+              id: `pl-file-${file.name}`,
+              label: file.name,
+              url: `file://${file.name}`,
+            })
+            savePlaylists(next)
+            return next
+          })
+          setLoaderOpen(false)
+        }
+      } catch {
+        setPlaylistError('Could not read that file.')
+      } finally {
+        setIsLoading(false)
+      }
+    },
+    [applyPlaylist],
+  )
+
+  const removeSavedPlaylist = useCallback((id: string) => {
+    setPlaylists((current) => {
+      const next = removePlaylist(current, id)
+      savePlaylists(next)
+      return next
+    })
+  }, [])
+
+  /** Selects a channel and remembers it for the next session. */
+  const selectChannel = useCallback((channel: Channel) => {
+    setActiveChannel(channel)
+    setPlaybackError(null)
+    setSidebarOpen(false)
+    saveLastChannel(channel.id)
+  }, [])
+
+  const toggleFavorite = useCallback((channel: Channel) => {
+    setFavorites((current) => {
+      const next = new Set(current)
+      if (next.has(channel.id)) next.delete(channel.id)
+      else next.add(channel.id)
+      saveFavorites([...next])
+      return next
+    })
+  }, [])
+
+  const clearFilters = useCallback(() => {
+    setSearchQuery('')
+    setActiveGroup('All')
+    setShowFavoritesOnly(false)
+  }, [])
+
+  // Derived, filtered channel list.
+  const filteredChannels = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+
+    return channels.filter((channel) => {
+      if (showFavoritesOnly && !favorites.has(channel.id)) return false
+      if (activeGroup !== 'All' && channel.group !== activeGroup) return false
+      if (!query) return true
+      return (
+        channel.name.toLowerCase().includes(query) ||
+        channel.group.toLowerCase().includes(query)
+      )
+    })
+  }, [channels, searchQuery, activeGroup, favorites, showFavoritesOnly])
+
+  // Restore the last watched channel once channels are available.
+  const restoredRef = useRef(false)
+  useEffect(() => {
+    if (restoredRef.current || channels.length === 0) return
+    restoredRef.current = true
+
+    const lastId = loadLastChannel()
+    if (!lastId) return
+    const match = channels.find((channel) => channel.id === lastId)
+    if (match) setActiveChannel(match)
+  }, [channels])
+
+  // Close the mobile drawer when the viewport grows to the desktop breakpoint.
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 1024px)')
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setSidebarOpen(false)
+    }
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+
+  const favoriteCount = favorites.size
+
+  return (
+    <div className="flex h-screen flex-col bg-ink-950 lg:h-screen">
+      {/* Top bar */}
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/10 bg-ink-900 px-3 sm:px-4">
+        <button
+          type="button"
+          onClick={() => setSidebarOpen((open) => !open)}
+          aria-label="Toggle channel list"
+          className="icon-btn lg:hidden"
+        >
+          {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+        </button>
+
+        <div className="flex items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent shadow-glow">
+            <TvIcon className="h-4 w-4 text-white" />
+          </div>
+          <span className="font-display text-lg tracking-wide text-white">TV.Pro</span>
+        </div>
+
+        <div className="flex-1" />
+
+        {channels.length > 0 && (
+          <span className="hidden text-xs text-slate-500 sm:inline">
+            {channels.length} channels
+            {playlistMeta.warnings.length > 0 && (
+              <span className="ml-2 text-amber-500/80">
+                ({playlistMeta.warnings.length} warning{playlistMeta.warnings.length > 1 ? 's' : ''})
+              </span>
+            )}
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setShowFavoritesOnly((only) => !only)}
+          aria-pressed={showFavoritesOnly}
+          className={`icon-btn relative ${showFavoritesOnly ? 'text-accent' : ''}`}
+          aria-label="Show favorites only"
+        >
+          <Star className={`h-5 w-5 ${showFavoritesOnly ? 'fill-accent' : ''}`} />
+          {favoriteCount > 0 && (
+            <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-white">
+              {favoriteCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLoaderOpen(true)}
+          aria-label="Open playlist manager"
+          className="inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white shadow-glow transition-all duration-200 hover:bg-accent-hover active:scale-95"
+        >
+          <Rss className="h-4 w-4" />
+          <span className="hidden sm:inline">Playlists</span>
+        </button>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        {/* Mobile drawer backdrop */}
+        {sidebarOpen && (
+          <div
+            className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm lg:hidden"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Sidebar — drawer on mobile, fixed column on desktop */}
+        <aside
+          ref={sidebarRef}
+          className={`fixed inset-y-0 left-0 z-40 w-[85vw] max-w-xs shrink-0 border-r border-white/10 transition-transform duration-300 lg:static lg:z-auto lg:w-[340px] lg:max-w-none lg:translate-x-0 ${
+            sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          } ${collapsed ? 'lg:hidden' : ''}`}
+          aria-label="Channel list"
+        >
+          <div className="flex h-full flex-col">
+            <div className="flex items-center justify-between border-b border-white/10 px-3 py-2 lg:hidden">
+              <span className="text-sm font-semibold text-white">Channels</span>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="Close channel list"
+                className="icon-btn"
+              >
+                <X className="h-4 w-5" />
+              </button>
+            </div>
+
+            <ChannelSidebar
+              channels={filteredChannels}
+              totalChannels={channels.length}
+              activeChannelId={activeChannel?.id ?? null}
+              favorites={favorites}
+              activeGroup={activeGroup}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onGroupChange={setActiveGroup}
+              onSelect={selectChannel}
+              onToggleFavorite={toggleFavorite}
+              onClearFilters={clearFilters}
+            />
+          </div>
+        </aside>
+
+        {/* Main stage */}
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+          {/* Current channel header */}
+          <div className="flex items-center gap-3 border-b border-white/10 bg-ink-900/50 px-4 py-3">
+            {activeChannel && (
+              <>
+                <div className="min-w-0 flex-1">
+                  <h1 className="truncate font-display text-base text-white sm:text-lg">
+                    {activeChannel.name}
+                  </h1>
+                  <p className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
+                    {activeChannel.group && (
+                      <span className="rounded bg-white/5 px-1.5 py-0.5 font-medium uppercase tracking-wide">
+                        {activeChannel.group}
+                      </span>
+                    )}
+                    <span className="hidden truncate sm:inline">{activeChannel.url}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleFavorite(activeChannel)}
+                  aria-label={
+                    favorites.has(activeChannel.id)
+                      ? 'Remove from favorites'
+                      : 'Add to favorites'
+                  }
+                  aria-pressed={favorites.has(activeChannel.id)}
+                  className="icon-btn shrink-0"
+                >
+                  <Star
+                    className={`h-5 w-5 ${
+                      favorites.has(activeChannel.id) ? 'fill-accent text-accent' : ''
+                    }`}
+                  />
+                </button>
+              </>
+            )}
+
+            {!activeChannel && (
+              <div className="flex flex-1 items-center gap-3">
+                <ListVideo className="h-5 w-5 text-slate-600" />
+                <p className="text-sm text-slate-500">No channel selected</p>
+              </div>
+            )}
+
+            {/* Desktop collapse toggle */}
+            <button
+              type="button"
+              onClick={() => setCollapsed((value) => !value)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="icon-btn hidden shrink-0 lg:inline-flex"
+            >
+              {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
+            </button>
+          </div>
+
+          {/* Player — sticky on mobile, capped width on desktop */}
+          <div className="bg-ink-950 p-3 sm:p-4 lg:p-6">
+            <div className="mx-auto w-full max-w-5xl">
+              <div className="sticky top-0 z-20 -mx-3 bg-ink-950/95 px-3 py-2 backdrop-blur sm:-mx-4 sm:px-4 lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
+                <VideoPlayer channel={activeChannel} onError={handlePlaybackError} />
+              </div>
+
+              {playbackError && (
+                <p
+                  role="status"
+                  className="mt-3 rounded-lg border border-accent/25 bg-accent/10 px-3 py-2 text-xs text-rose-200"
+                >
+                  {playbackError.title}: {playbackError.message}
+                </p>
+              )}
+
+              {playlistError && channels.length === 0 && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                  <RefreshCw className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{playlistError}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Channel list — inline on mobile, in the drawer; the sidebar owns it on desktop */}
+          <div className="border-t border-white/10 lg:hidden">
+            <div className="flex items-center justify-between px-4 py-3">
+              <span className="text-sm font-semibold text-white">
+                Channels
+                <span className="ml-2 text-xs font-normal text-slate-500">
+                  {filteredChannels.length === channels.length
+                    ? `${channels.length}`
+                    : `${filteredChannels.length} of ${channels.length}`}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors duration-200 hover:bg-white/10"
+              >
+                <Menu className="h-3.5 w-3.5" />
+                Filters
+              </button>
+            </div>
+
+            <div className="px-3 pb-6">
+              {filteredChannels.length === 0 ? (
+                <p className="px-1 py-8 text-center text-sm text-slate-500">
+                  No channels match your filters.
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {filteredChannels.map((channel) => (
+                    <li key={channel.id}>
+                      <ChannelListItem
+                        channel={channel}
+                        isActive={channel.id === activeChannel?.id}
+                        isFavorite={favorites.has(channel.id)}
+                        onSelect={selectChannel}
+                        onToggleFavorite={toggleFavorite}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </main>
+      </div>
+
+      <PlaylistLoader
+        open={loaderOpen}
+        playlists={playlists}
+        isLoading={isLoading}
+        error={playlistError}
+        onClose={() => setLoaderOpen(false)}
+        onLoadUrl={loadFromUrl}
+        onLoadFile={loadFromFile}
+        onLoadDemo={loadDemo}
+        onRemovePlaylist={removeSavedPlaylist}
+      />
+    </div>
+  )
+}
