@@ -5,6 +5,7 @@ const FAVORITES_KEY = 'tvpro.favorites.v1'
 const LAST_CHANNEL_KEY = 'tvpro.lastChannel.v1'
 const PROXY_MODE_KEY = 'tvpro.proxyMode.v1'
 const HIDE_OFFLINE_KEY = 'tvpro.hideOffline.v1'
+const THEATER_MODE_KEY = 'tvpro.theaterMode.v1'
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback
@@ -110,4 +111,20 @@ export function loadHideOffline(): boolean {
 /** Persists the "hide offline channels" preference. */
 export function saveHideOffline(hidden: boolean): void {
   writeJson(HIDE_OFFLINE_KEY, hidden)
+}
+
+/**
+ * Whether the player starts in theater mode.
+ *
+ * Theater mode is a layout preference rather than a transient state, so it
+ * survives a reload — unlike the mini-player, which is anchored to whatever
+ * the viewer is doing right now.
+ */
+export function loadTheaterMode(): boolean {
+  return readJson<boolean>(THEATER_MODE_KEY, false) === true
+}
+
+/** Persists the theater mode preference. */
+export function saveTheaterMode(enabled: boolean): void {
+  writeJson(THEATER_MODE_KEY, enabled)
 }
