@@ -68,3 +68,22 @@ export interface QualityLevel {
   /** Bitrate in bits per second, when the manifest declares one. */
   bitrate?: number
 }
+
+/**
+ * How the player decides whether to route a stream through the CORS proxy.
+ *
+ * - `auto`   — try the direct URL first, fall back to the proxy on failure
+ * - `proxy`  — always use the proxy
+ * - `direct` — never use the proxy
+ */
+export type ProxyMode = 'auto' | 'proxy' | 'direct'
+
+/** The route actually used for the current stream attempt. */
+export type PlaybackRoute = 'direct' | 'proxy'
+
+/** Human-readable labels for each proxy mode. */
+export const PROXY_MODE_LABELS: Record<ProxyMode, string> = {
+  auto: 'Auto',
+  proxy: 'Force Proxy',
+  direct: 'Direct',
+}

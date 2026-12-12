@@ -1,8 +1,9 @@
-import type { PlaylistSource } from '../types'
+import type { PlaylistSource, ProxyMode } from '../types'
 
 const PLAYLIST_KEY = 'tvpro.playlists.v1'
 const FAVORITES_KEY = 'tvpro.favorites.v1'
 const LAST_CHANNEL_KEY = 'tvpro.lastChannel.v1'
+const PROXY_MODE_KEY = 'tvpro.proxyMode.v1'
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback
@@ -82,4 +83,14 @@ export function saveLastChannel(channelId: string): void {
   } catch {
     // ignore
   }
+}
+
+/** The user's proxy routing preference. Defaults to `auto`. */
+export function loadProxyMode(): ProxyMode {
+  const stored = readJson<string>(PROXY_MODE_KEY, 'auto')
+  return stored === 'auto' || stored === 'proxy' || stored === 'direct' ? stored : 'auto'
+}
+
+export function saveProxyMode(mode: ProxyMode): void {
+  writeJson(PROXY_MODE_KEY, mode)
 }
