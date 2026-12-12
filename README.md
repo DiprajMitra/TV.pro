@@ -30,24 +30,28 @@ immediately.
 ## Project structure
 
 ```
-src/
-├── components/
-│   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
-│   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
-│   ├── ChannelSidebar.tsx    # Search, category pills, scrolling channel list
-│   ├── PlaylistLoader.tsx    # URL / file / demo loader dialog
-│   └── VideoPlayer.tsx       # hls.js integration + custom controls
-├── data/
-│   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
-├── hooks/
-├── types/
-│   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
-├── utils/
-│   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
-│   └── storage.ts            # localStorage persistence
-├── App.tsx                   # Layout, state, playlist loading
-├── index.css                 # Tailwind layers + component classes
-└── main.tsx
+.
+├── worker.js                 # Cloudflare Worker — CORS proxy
+├── wrangler.toml             # Wrangler config for the Worker
+├── src/
+│   ├── components/
+│   │   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
+│   │   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
+│   │   ├── ChannelSidebar.tsx    # Search, category pills, scrolling channel list
+│   │   ├── PlaylistLoader.tsx    # URL / file / demo loader dialog
+│   │   └── VideoPlayer.tsx       # hls.js integration + custom controls
+│   ├── data/
+│   │   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
+│   ├── types/
+│   │   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
+│   ├── utils/
+│   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
+│   │   ├── proxy.ts              # getProxiedUrl / isProxiedUrl helpers
+│   │   └── storage.ts            # localStorage persistence
+│   ├── App.tsx                   # Layout, state, playlist loading
+│   ├── index.css                 # Tailwind layers + component classes
+│   └── main.tsx
+└── README.md
 ```
 
 ## Features
@@ -101,9 +105,37 @@ src/
   list scrolling below it. Categories and search are available in a slide-over
   drawer.
 
+## CORS proxy
+
+Most IPTV providers do not send `Access-Control-Allow-Origin`, so the browser
+blocks the playlist and segment requests. `worker.js` is a Cloudflare Worker
+that re-adds those headers and rewrites the relative URLs inside `.m3u8`
+playlists so segments are fetched through the proxy too.
+
+Deploy it:
+
+```bash
+npm install -g wrangler
+wrangler login
+wrangler deploy
+```
+
+The app expects it at `https://play.dipraj-mitra123.workers.dev/` (see
+`PROXY_BASE` in `src/utils/proxy.ts`).
+
+Toggle it from the header globe icon or the **Route through CORS proxy** switch
+in the playlist dialog. When enabled:
+
+- The playlist is fetched via `GET {PROXY_BASE}?url={encoded}`.
+- Relative URLs inside the playlist are resolved against the **original** target,
+  not the proxy URL.
+- Stream URLs are wrapped so hls.js pulls segments through the proxy.
+- URLs the worker already rewrote are left alone, so nothing is double-wrapped.
+
 ## Notes on real playlists
 
 Browsers enforce CORS on playlist and segment requests. If a provider does not
 send `Access-Control-Allow-Origin`, the fetch fails and the app reports it
-rather than silently hanging. Demo channels are public HLS test streams from
-Mux and are not real television channels.
+rather than silently hanging — turn on the CORS proxy in that case. Demo
+channels are public HLS test streams from Mux and are not real television
+channels.

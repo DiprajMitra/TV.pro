@@ -8,6 +8,8 @@ interface PlaylistLoaderProps {
   playlists: PlaylistSource[]
   isLoading: boolean
   error: string | null
+  useProxy: boolean
+  onToggleProxy: (enabled: boolean) => void
   onClose: () => void
   onLoadUrl: (url: string) => void
   onLoadFile: (file: File) => void
@@ -20,6 +22,8 @@ export function PlaylistLoader({
   playlists,
   isLoading,
   error,
+  useProxy,
+  onToggleProxy,
   onClose,
   onLoadUrl,
   onLoadFile,
@@ -97,6 +101,30 @@ export function PlaylistLoader({
         </header>
 
         <div className="space-y-5 p-5">
+          {/* CORS proxy toggle */}
+          <section className="rounded-lg border border-white/10 bg-white/[0.03] p-3">
+            <label className="flex cursor-pointer items-start gap-3">
+              <input
+                type="checkbox"
+                checked={useProxy}
+                onChange={(event) => onToggleProxy(event.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-white/20 bg-white/5 text-accent accent-accent focus:ring-accent focus:ring-offset-0"
+              />
+              <span className="min-w-0">
+                <span className="flex items-center gap-2 text-sm font-medium text-slate-200">
+                  Route through CORS proxy
+                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
+                    Worker
+                  </span>
+                </span>
+                <span className="mt-1 block text-xs leading-relaxed text-slate-500">
+                  Sends playlist and stream requests through your Cloudflare Worker, which adds the
+                  CORS headers most IPTV providers omit. Turn this on if a playlist fails to load.
+                </span>
+              </span>
+            </label>
+          </section>
+
           {/* Remote URL */}
           <section>
             <label htmlFor="playlist-url" className="mb-2 block text-sm font-medium text-slate-300">

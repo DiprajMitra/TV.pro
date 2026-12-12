@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
+  Globe,
   ListVideo,
   Menu,
   RefreshCw,
@@ -16,6 +17,7 @@ import ChannelListItem from './components/ChannelListItem'
 import PlaylistLoader from './components/PlaylistLoader'
 import type { Channel, ParsedPlaylist, PlaybackError, PlaylistSource } from './types'
 import { parseM3U } from './utils/m3uParser'
+import { getProxiedUrl, isProxiedUrl } from './utils/proxy'
 import {
   loadFavorites,
   loadLastChannel,
@@ -46,6 +48,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [playbackError, setPlaybackError] = useState<PlaybackError | null>(null)
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
+  const [useProxy, setUseProxy] = useState(false)
 
   /** Adapter so the player's (error) => void callback can drive React state. */
   const handlePlaybackError = useCallback((error: PlaybackError) => {
@@ -61,38 +64,52 @@ export default function App() {
   }, [])
 
   /** Parses playlist text and installs the resulting channels. */
-  const applyPlaylist = useCallback((text: string, sourceUrl?: string) => {
-    const parsed = parseM3U(text, sourceUrl)
+  const applyPlaylist = useCallback(
+    (text: string, sourceUrl?: string, proxied = false) => {
+      const parsed = parseM3U(text, sourceUrl)
 
-    if (parsed.channels.length === 0) {
-      setPlaylistError(
-        'No playable channels were found in that playlist. Check that the file contains #EXTINF entries.',
-      )
-      return false
-    }
+      if (parsed.channels.length === 0) {
+        setPlaylistError(
+          'No playable channels were found in that playlist. Check that the file contains #EXTINF entries.',
+        )
+        return false
+      }
 
-    setChannels(parsed.channels)
-    setPlaylistMeta({ totalEntries: parsed.totalEntries, warnings: parsed.warnings })
-    setPlaylistError(null)
-    setSearchQuery('')
-    setActiveGroup('All')
-    setShowFavoritesOnly(false)
-    setSidebarOpen(false)
+      // Route every stream through the CORS proxy when it is enabled. Streams
+      // that the worker already rewrote (because the playlist itself came
+      // through the proxy) point at the proxy already, so they are left alone.
+      const channels = proxied
+        ? parsed.channels.map((channel) =>
+            isProxiedUrl(channel.url)
+              ? channel
+              : { ...channel, url: getProxiedUrl(channel.url, true) },
+          )
+        : parsed.channels
 
-    // Auto-select the first channel so the player is never empty on desktop.
-    setActiveChannel((current) => {
-      if (current && parsed.channels.some((c) => c.id === current.id)) return current
-      return parsed.channels[0]
-    })
+      setChannels(channels)
+      setPlaylistMeta({ totalEntries: parsed.totalEntries, warnings: parsed.warnings })
+      setPlaylistError(null)
+      setSearchQuery('')
+      setActiveGroup('All')
+      setShowFavoritesOnly(false)
+      setSidebarOpen(false)
 
-    return true
-  }, [])
+      // Auto-select the first channel so the player is never empty on desktop.
+      setActiveChannel((current) => {
+        if (current && channels.some((c) => c.id === current.id)) return current
+        return channels[0]
+      })
+
+      return true
+    },
+    [],
+  )
 
   /** Loads the demo playlist bundled with the app. */
   const loadDemo = useCallback(() => {
-    applyPlaylist(DEMO_PLAYLIST)
+    applyPlaylist(DEMO_PLAYLIST, undefined, useProxy)
     setLoaderOpen(false)
-  }, [applyPlaylist])
+  }, [applyPlaylist, useProxy])
 
   /** Fetches a remote playlist URL. */
   const loadFromUrl = useCallback(
@@ -101,7 +118,7 @@ export default function App() {
       setPlaylistError(null)
 
       try {
-        const response = await fetch(url, { mode: 'cors' })
+        const response = await fetch(getProxiedUrl(url, useProxy), { mode: 'cors' })
 
         if (!response.ok) {
           throw new Error(`Server responded with ${response.status} ${response.statusText}`)
@@ -113,7 +130,9 @@ export default function App() {
           throw new Error('That URL did not return an M3U playlist.')
         }
 
-        if (applyPlaylist(text, url)) {
+        // Relative URLs inside the playlist must resolve against the original
+        // target, not the proxy URL, or they would point at the proxy itself.
+        if (applyPlaylist(text, url, useProxy)) {
           setPlaylists((current) => {
             const next = upsertPlaylist(current, {
               id: `pl-${url}`,
@@ -128,7 +147,9 @@ export default function App() {
       } catch (error) {
         const message =
           error instanceof TypeError
-            ? 'Could not reach that URL. The server may block cross-origin (CORS) requests from the browser.'
+            ? useProxy
+              ? 'Could not reach the CORS proxy. Check that the Worker is deployed and reachable.'
+              : 'Could not reach that URL. The server may block cross-origin (CORS) requests from the browser.'
             : error instanceof Error
               ? error.message
               : 'Unknown error while loading the playlist.'
@@ -137,7 +158,7 @@ export default function App() {
         setIsLoading(false)
       }
     },
-    [applyPlaylist],
+    [applyPlaylist, useProxy],
   )
 
   /** Reads a locally uploaded .m3u file. */
@@ -148,7 +169,9 @@ export default function App() {
 
       try {
         const text = await file.text()
-        if (applyPlaylist(text)) {
+        // A local playlist still points at remote streams, so those still need
+        // the proxy when it is enabled.
+        if (applyPlaylist(text, undefined, useProxy)) {
           setPlaylists((current) => {
             const next = upsertPlaylist(current, {
               id: `pl-file-${file.name}`,
@@ -166,7 +189,7 @@ export default function App() {
         setIsLoading(false)
       }
     },
-    [applyPlaylist],
+    [applyPlaylist, useProxy],
   )
 
   const removeSavedPlaylist = useCallback((id: string) => {
@@ -272,6 +295,23 @@ export default function App() {
             )}
           </span>
         )}
+
+        <button
+          type="button"
+          onClick={() => setUseProxy((enabled) => !enabled)}
+          aria-pressed={useProxy}
+          aria-label="Toggle CORS proxy"
+          title={useProxy ? 'CORS proxy on' : 'CORS proxy off'}
+          className={`icon-btn relative ${useProxy ? 'text-accent' : ''}`}
+        >
+          <Globe className="h-5 w-5" />
+          {useProxy && (
+            <span
+              className="absolute right-1 top-1 h-2 w-2 rounded-full bg-accent shadow-glow"
+              aria-hidden="true"
+            />
+          )}
+        </button>
 
         <button
           type="button"
@@ -479,6 +519,8 @@ export default function App() {
         playlists={playlists}
         isLoading={isLoading}
         error={playlistError}
+        useProxy={useProxy}
+        onToggleProxy={setUseProxy}
         onClose={() => setLoaderOpen(false)}
         onLoadUrl={loadFromUrl}
         onLoadFile={loadFromFile}
