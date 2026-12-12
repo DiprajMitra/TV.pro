@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, FileUp, Link2, Loader2, Trash2, X } from 'lucide-react'
-import type { PlaylistSource } from '../types'
+import type { PlaylistSource, ProxyMode } from '../types'
 import { STARTER_PLAYLISTS } from '../data/demoPlaylist'
 
 interface PlaylistLoaderProps {
@@ -8,8 +8,8 @@ interface PlaylistLoaderProps {
   playlists: PlaylistSource[]
   isLoading: boolean
   error: string | null
-  useProxy: boolean
-  onToggleProxy: (enabled: boolean) => void
+  proxyMode: ProxyMode
+  onProxyModeChange: (mode: ProxyMode) => void
   onClose: () => void
   onLoadUrl: (url: string) => void
   onLoadFile: (file: File) => void
@@ -17,13 +17,32 @@ interface PlaylistLoaderProps {
   onRemovePlaylist: (id: string) => void
 }
 
+/** The three routing modes, with a short explanation for each. */
+const MODE_OPTIONS: { value: ProxyMode; label: string; description: string }[] = [
+  {
+    value: 'auto',
+    label: 'Auto',
+    description: 'Try the direct URL first, then retry through the proxy if it fails.',
+  },
+  {
+    value: 'proxy',
+    label: 'Force Proxy',
+    description: 'Always route playlist and stream requests through the Worker.',
+  },
+  {
+    value: 'direct',
+    label: 'Direct',
+    description: 'Never use the proxy. Fails fast on CORS-blocked providers.',
+  },
+]
+
 export function PlaylistLoader({
   open,
   playlists,
   isLoading,
   error,
-  useProxy,
-  onToggleProxy,
+  proxyMode,
+  onProxyModeChange,
   onClose,
   onLoadUrl,
   onLoadFile,
@@ -101,28 +120,46 @@ export function PlaylistLoader({
         </header>
 
         <div className="space-y-5 p-5">
-          {/* CORS proxy toggle */}
+          {/* CORS proxy mode */}
           <section className="rounded-lg border border-white/10 bg-white/[0.03] p-3">
-            <label className="flex cursor-pointer items-start gap-3">
-              <input
-                type="checkbox"
-                checked={useProxy}
-                onChange={(event) => onToggleProxy(event.target.checked)}
-                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-white/20 bg-white/5 text-accent accent-accent focus:ring-accent focus:ring-offset-0"
-              />
-              <span className="min-w-0">
-                <span className="flex items-center gap-2 text-sm font-medium text-slate-200">
-                  Route through CORS proxy
-                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
-                    Worker
-                  </span>
-                </span>
-                <span className="mt-1 block text-xs leading-relaxed text-slate-500">
-                  Sends playlist and stream requests through your Cloudflare Worker, which adds the
-                  CORS headers most IPTV providers omit. Turn this on if a playlist fails to load.
-                </span>
+            <div className="mb-2 flex items-center gap-2">
+              <span className="text-sm font-medium text-slate-200">CORS proxy</span>
+              <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent">
+                Worker
               </span>
-            </label>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="CORS proxy mode"
+              className="grid gap-1.5 sm:grid-cols-3"
+            >
+              {MODE_OPTIONS.map((option) => {
+                const selected = proxyMode === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => onProxyModeChange(option.value)}
+                    className={`rounded-lg border px-2.5 py-2 text-left transition-colors duration-200 ${
+                      selected
+                        ? 'border-accent/60 bg-accent/15 text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-white/20 hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <span className="block text-sm font-semibold">{option.label}</span>
+                    <span className="mt-0.5 block text-[11px] leading-snug text-slate-500">
+                      {option.description}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-500">
+              The Worker adds the CORS headers most IPTV providers omit. <strong>Auto</strong> is
+              recommended — it only falls back to the proxy when a direct attempt fails.
+            </p>
           </section>
 
           {/* Remote URL */}

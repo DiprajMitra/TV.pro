@@ -15,17 +15,20 @@ import VideoPlayer from './components/VideoPlayer'
 import ChannelSidebar from './components/ChannelSidebar'
 import ChannelListItem from './components/ChannelListItem'
 import PlaylistLoader from './components/PlaylistLoader'
-import type { Channel, ParsedPlaylist, PlaybackError, PlaylistSource } from './types'
+import type { Channel, ParsedPlaylist, PlaybackError, PlaylistSource, ProxyMode } from './types'
+import { PROXY_MODE_LABELS } from './types'
 import { parseM3U } from './utils/m3uParser'
 import { getProxiedUrl, isProxiedUrl } from './utils/proxy'
 import {
   loadFavorites,
   loadLastChannel,
   loadPlaylists,
+  loadProxyMode,
   removePlaylist,
   saveFavorites,
   saveLastChannel,
   savePlaylists,
+  saveProxyMode,
   upsertPlaylist,
 } from './utils/storage'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
@@ -48,11 +51,17 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [playbackError, setPlaybackError] = useState<PlaybackError | null>(null)
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
-  const [useProxy, setUseProxy] = useState(false)
+  const [proxyMode, setProxyMode] = useState<ProxyMode>('auto')
 
   /** Adapter so the player's (error) => void callback can drive React state. */
   const handlePlaybackError = useCallback((error: PlaybackError) => {
     setPlaybackError(error)
+  }, [])
+
+  /** Updates the proxy mode and persists it. */
+  const changeProxyMode = useCallback((mode: ProxyMode) => {
+    setProxyMode(mode)
+    saveProxyMode(mode)
   }, [])
 
   const sidebarRef = useRef<HTMLDivElement>(null)
@@ -61,6 +70,7 @@ export default function App() {
   useEffect(() => {
     setFavorites(new Set(loadFavorites()))
     setPlaylists(loadPlaylists())
+    setProxyMode(loadProxyMode())
   }, [])
 
   /** Parses playlist text and installs the resulting channels. */
@@ -107,9 +117,9 @@ export default function App() {
 
   /** Loads the demo playlist bundled with the app. */
   const loadDemo = useCallback(() => {
-    applyPlaylist(DEMO_PLAYLIST, undefined, useProxy)
+    applyPlaylist(DEMO_PLAYLIST, undefined, proxyMode === 'proxy')
     setLoaderOpen(false)
-  }, [applyPlaylist, useProxy])
+  }, [applyPlaylist, proxyMode])
 
   /** Fetches a remote playlist URL. */
   const loadFromUrl = useCallback(
@@ -117,8 +127,13 @@ export default function App() {
       setIsLoading(true)
       setPlaylistError(null)
 
+      // The playlist itself is fetched directly in auto mode: the player
+      // escalates per-stream, and a direct fetch failing means the provider
+      // blocked us entirely — the user needs to force the proxy themselves.
+      const viaProxy = proxyMode === 'proxy'
+
       try {
-        const response = await fetch(getProxiedUrl(url, useProxy), { mode: 'cors' })
+        const response = await fetch(getProxiedUrl(url, viaProxy), { mode: 'cors' })
 
         if (!response.ok) {
           throw new Error(`Server responded with ${response.status} ${response.statusText}`)
@@ -132,7 +147,7 @@ export default function App() {
 
         // Relative URLs inside the playlist must resolve against the original
         // target, not the proxy URL, or they would point at the proxy itself.
-        if (applyPlaylist(text, url, useProxy)) {
+        if (applyPlaylist(text, url, viaProxy)) {
           setPlaylists((current) => {
             const next = upsertPlaylist(current, {
               id: `pl-${url}`,
@@ -147,9 +162,9 @@ export default function App() {
       } catch (error) {
         const message =
           error instanceof TypeError
-            ? useProxy
+            ? viaProxy
               ? 'Could not reach the CORS proxy. Check that the Worker is deployed and reachable.'
-              : 'Could not reach that URL. The server may block cross-origin (CORS) requests from the browser.'
+              : 'Could not reach that URL. The server may block cross-origin (CORS) requests from the browser — switch the proxy mode to "Force Proxy" and try again.'
             : error instanceof Error
               ? error.message
               : 'Unknown error while loading the playlist.'
@@ -158,7 +173,7 @@ export default function App() {
         setIsLoading(false)
       }
     },
-    [applyPlaylist, useProxy],
+    [applyPlaylist, proxyMode],
   )
 
   /** Reads a locally uploaded .m3u file. */
@@ -171,7 +186,7 @@ export default function App() {
         const text = await file.text()
         // A local playlist still points at remote streams, so those still need
         // the proxy when it is enabled.
-        if (applyPlaylist(text, undefined, useProxy)) {
+        if (applyPlaylist(text, undefined, proxyMode === 'proxy')) {
           setPlaylists((current) => {
             const next = upsertPlaylist(current, {
               id: `pl-file-${file.name}`,
@@ -189,7 +204,7 @@ export default function App() {
         setIsLoading(false)
       }
     },
-    [applyPlaylist, useProxy],
+    [applyPlaylist, proxyMode],
   )
 
   const removeSavedPlaylist = useCallback((id: string) => {
@@ -298,14 +313,14 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setUseProxy((enabled) => !enabled)}
-          aria-pressed={useProxy}
-          aria-label="Toggle CORS proxy"
-          title={useProxy ? 'CORS proxy on' : 'CORS proxy off'}
-          className={`icon-btn relative ${useProxy ? 'text-accent' : ''}`}
+          onClick={() => changeProxyMode(proxyMode === 'proxy' ? 'auto' : 'proxy')}
+          aria-pressed={proxyMode === 'proxy'}
+          aria-label={`CORS proxy mode: ${PROXY_MODE_LABELS[proxyMode]}`}
+          title={`CORS proxy: ${PROXY_MODE_LABELS[proxyMode]}`}
+          className={`icon-btn relative ${proxyMode === 'proxy' ? 'text-accent' : ''}`}
         >
           <Globe className="h-5 w-5" />
-          {useProxy && (
+          {proxyMode !== 'auto' && (
             <span
               className="absolute right-1 top-1 h-2 w-2 rounded-full bg-accent shadow-glow"
               aria-hidden="true"
@@ -447,7 +462,12 @@ export default function App() {
           <div className="bg-ink-950 p-3 sm:p-4 lg:p-6">
             <div className="mx-auto w-full max-w-5xl">
               <div className="sticky top-0 z-20 -mx-3 bg-ink-950/95 px-3 py-2 backdrop-blur sm:-mx-4 sm:px-4 lg:static lg:mx-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
-                <VideoPlayer channel={activeChannel} onError={handlePlaybackError} />
+                <VideoPlayer
+                  channel={activeChannel}
+                  onError={handlePlaybackError}
+                  proxyMode={proxyMode}
+                  onProxyModeChange={changeProxyMode}
+                />
               </div>
 
               {playbackError && (
@@ -519,8 +539,8 @@ export default function App() {
         playlists={playlists}
         isLoading={isLoading}
         error={playlistError}
-        useProxy={useProxy}
-        onToggleProxy={setUseProxy}
+        proxyMode={proxyMode}
+        onProxyModeChange={changeProxyMode}
         onClose={() => setLoaderOpen(false)}
         onLoadUrl={loadFromUrl}
         onLoadFile={loadFromFile}
