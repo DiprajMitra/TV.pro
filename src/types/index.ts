@@ -87,3 +87,13 @@ export const PROXY_MODE_LABELS: Record<ProxyMode, string> = {
   proxy: 'Force Proxy',
   direct: 'Direct',
 }
+
+/**
+ * The result of a stream availability probe.
+ *
+ * - `unknown`  — not probed yet (no dot is rendered for this state)
+ * - `checking` — a probe is in flight
+ * - `online`   — the origin responded successfully
+ * - `offline`  — the origin failed, timed out, or refused the connection
+ */
+export type ChannelStatus = 'unknown' | 'checking' | 'online' | 'offline'
