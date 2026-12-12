@@ -21,16 +21,19 @@ import { parseM3U } from './utils/m3uParser'
 import { getProxiedUrl, isProxiedUrl } from './utils/proxy'
 import {
   loadFavorites,
+  loadHideOffline,
   loadLastChannel,
   loadPlaylists,
   loadProxyMode,
   removePlaylist,
   saveFavorites,
+  saveHideOffline,
   saveLastChannel,
   savePlaylists,
   saveProxyMode,
   upsertPlaylist,
 } from './utils/storage'
+import { useStreamStatus } from './hooks/useStreamStatus'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
 
 export default function App() {
@@ -52,6 +55,10 @@ export default function App() {
   const [playbackError, setPlaybackError] = useState<PlaybackError | null>(null)
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
   const [proxyMode, setProxyMode] = useState<ProxyMode>('auto')
+  const [hideOffline, setHideOffline] = useState(false)
+
+  /** Stream status per channel id, plus the batch probe runner. */
+  const streamStatus = useStreamStatus()
 
   /** Adapter so the player's (error) => void callback can drive React state. */
   const handlePlaybackError = useCallback((error: PlaybackError) => {
@@ -62,7 +69,9 @@ export default function App() {
   const changeProxyMode = useCallback((mode: ProxyMode) => {
     setProxyMode(mode)
     saveProxyMode(mode)
-  }, [])
+    // A route change invalidates every verdict collected under the old one.
+    streamStatus.reset()
+  }, [streamStatus.reset])
 
   const sidebarRef = useRef<HTMLDivElement>(null)
 
@@ -71,6 +80,7 @@ export default function App() {
     setFavorites(new Set(loadFavorites()))
     setPlaylists(loadPlaylists())
     setProxyMode(loadProxyMode())
+    setHideOffline(loadHideOffline())
   }, [])
 
   /** Parses playlist text and installs the resulting channels. */
@@ -104,6 +114,9 @@ export default function App() {
       setShowFavoritesOnly(false)
       setSidebarOpen(false)
 
+      // Verdict collected for the previous playlist says nothing about this one.
+      streamStatus.reset()
+
       // Auto-select the first channel so the player is never empty on desktop.
       setActiveChannel((current) => {
         if (current && channels.some((c) => c.id === current.id)) return current
@@ -112,7 +125,7 @@ export default function App() {
 
       return true
     },
-    [],
+    [streamStatus.reset],
   )
 
   /** Loads the demo playlist bundled with the app. */
@@ -239,6 +252,20 @@ export default function App() {
     setShowFavoritesOnly(false)
   }, [])
 
+  /** Toggles hiding of channels that failed their last status check. */
+  const toggleHideOffline = useCallback(() => {
+    setHideOffline((current) => {
+      const next = !current
+      saveHideOffline(next)
+      return next
+    })
+  }, [])
+
+  /** Runs a status check across every channel in the current playlist. */
+  const runStatusCheck = useCallback(() => {
+    streamStatus.check(channels.map((channel) => ({ id: channel.id, url: channel.url })))
+  }, [channels, streamStatus.check])
+
   // Derived, filtered channel list.
   const filteredChannels = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
@@ -246,13 +273,25 @@ export default function App() {
     return channels.filter((channel) => {
       if (showFavoritesOnly && !favorites.has(channel.id)) return false
       if (activeGroup !== 'All' && channel.group !== activeGroup) return false
+      // The offline filter runs last so it only ever narrows the result set.
+      // Channels that have not been checked yet are kept — "unknown" means
+      // "not known to be offline", not "offline".
+      if (hideOffline && streamStatus.statuses[channel.id] === 'offline') return false
       if (!query) return true
       return (
         channel.name.toLowerCase().includes(query) ||
         channel.group.toLowerCase().includes(query)
       )
     })
-  }, [channels, searchQuery, activeGroup, favorites, showFavoritesOnly])
+  }, [
+    channels,
+    searchQuery,
+    activeGroup,
+    favorites,
+    showFavoritesOnly,
+    hideOffline,
+    streamStatus.statuses,
+  ])
 
   // Restore the last watched channel once channels are available.
   const restoredRef = useRef(false)
@@ -392,11 +431,19 @@ export default function App() {
               favorites={favorites}
               activeGroup={activeGroup}
               searchQuery={searchQuery}
+              statuses={streamStatus.statuses}
+              checkedCount={streamStatus.counts.online + streamStatus.counts.offline}
+              isChecking={streamStatus.isChecking}
+              progress={streamStatus.progress}
+              hideOffline={hideOffline}
               onSearchChange={setSearchQuery}
               onGroupChange={setActiveGroup}
               onSelect={selectChannel}
               onToggleFavorite={toggleFavorite}
               onClearFilters={clearFilters}
+              onToggleHideOffline={toggleHideOffline}
+              onCheckStatus={runStatusCheck}
+              onCancelCheck={streamStatus.cancel}
             />
           </div>
         </aside>
@@ -522,6 +569,7 @@ export default function App() {
                         channel={channel}
                         isActive={channel.id === activeChannel?.id}
                         isFavorite={favorites.has(channel.id)}
+                        status={streamStatus.statuses[channel.id] ?? 'unknown'}
                         onSelect={selectChannel}
                         onToggleFavorite={toggleFavorite}
                       />

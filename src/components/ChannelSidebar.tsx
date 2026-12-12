@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { ListFilter, Search, Star, X } from 'lucide-react'
-import type { Channel } from '../types'
+import { Activity, EyeOff, ListFilter, Loader2, Search, Star, X } from 'lucide-react'
+import type { Channel, ChannelStatus } from '../types'
 import ChannelListItem from './ChannelListItem'
 
 interface ChannelSidebarProps {
@@ -10,11 +10,24 @@ interface ChannelSidebarProps {
   favorites: Set<string>
   activeGroup: string
   searchQuery: string
+  /** Stream status per channel id. */
+  statuses: Record<string, ChannelStatus>
+  /** Number of channels that have a settled verdict. */
+  checkedCount: number
+  /** True while a status check is running. */
+  isChecking: boolean
+  /** Progress of the running check, or null when idle. */
+  progress: { completed: number; total: number; online: number; offline: number } | null
+  /** Whether channels known to be offline are hidden. */
+  hideOffline: boolean
   onSearchChange: (value: string) => void
   onGroupChange: (group: string) => void
   onSelect: (channel: Channel) => void
   onToggleFavorite: (channel: Channel) => void
   onClearFilters: () => void
+  onToggleHideOffline: () => void
+  onCheckStatus: () => void
+  onCancelCheck: () => void
 }
 
 export function ChannelSidebar({
@@ -24,11 +37,19 @@ export function ChannelSidebar({
   favorites,
   activeGroup,
   searchQuery,
+  statuses,
+  checkedCount,
+  isChecking,
+  progress,
+  hideOffline,
   onSearchChange,
   onGroupChange,
   onSelect,
   onToggleFavorite,
   onClearFilters,
+  onToggleHideOffline,
+  onCheckStatus,
+  onCancelCheck,
 }: ChannelSidebarProps) {
   const groups = useMemo(() => {
     const map = new Map<string, number>()
@@ -42,9 +63,20 @@ export function ChannelSidebar({
 
   const hasFilters = searchQuery.trim() !== '' || activeGroup !== 'All'
 
+  // Tally of the settled verdicts, shown next to the channel count.
+  const { onlineCount, offlineCount } = useMemo(() => {
+    let online = 0
+    let offline = 0
+    for (const value of Object.values(statuses)) {
+      if (value === 'online') online += 1
+      else if (value === 'offline') offline += 1
+    }
+    return { onlineCount: online, offlineCount: offline }
+  }, [statuses])
+
   return (
     <div className="flex h-full flex-col bg-ink-900">
-      {/* Search */}
+      {/* Search + stream status controls */}
       <div className="border-b border-white/10 p-3">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -68,6 +100,84 @@ export function ChannelSidebar({
             </button>
           )}
         </div>
+
+        {/* Status controls — switch on the left, action button on the right */}
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hideOffline}
+            onClick={onToggleHideOffline}
+            disabled={checkedCount === 0}
+            title={
+              checkedCount === 0
+                ? 'Run a status check first'
+                : 'Hide channels that failed their last status check'
+            }
+            className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 transition-colors duration-200 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                hideOffline ? 'bg-accent' : 'bg-white/15'
+              }`}
+            >
+              <span
+                className={`h-4 w-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                  hideOffline ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <EyeOff className="h-3.5 w-3.5" />
+              Hide offline
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={isChecking ? onCancelCheck : onCheckStatus}
+            disabled={totalChannels === 0}
+            title={isChecking ? 'Cancel status check' : 'Check the status of every channel'}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${
+              isChecking
+                ? 'border border-accent/50 bg-accent/15 text-white'
+                : 'bg-white/5 text-slate-200 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            {isChecking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Activity className="h-3.5 w-3.5" />
+            )}
+            {isChecking ? 'Cancel' : 'Check status'}
+          </button>
+        </div>
+
+        {/* Progress bar */}
+        {progress && (
+          <div className="mt-2.5">
+            <div
+              role="progressbar"
+              aria-label="Stream status check progress"
+              aria-valuemin={0}
+              aria-valuemax={progress.total}
+              aria-valuenow={progress.completed}
+              className="h-1 w-full overflow-hidden rounded-full bg-white/10"
+            >
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-200"
+                style={{
+                  width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%`,
+                }}
+              />
+            </div>
+            <p role="status" className="mt-1.5 text-[11px] text-slate-500">
+              Checking {progress.completed} of {progress.total} — {progress.online} online,{' '}
+              {progress.offline} offline
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Group filter pills */}
@@ -107,6 +217,11 @@ export function ChannelSidebar({
           {channels.length === totalChannels
             ? `${totalChannels} channels`
             : `${channels.length} of ${totalChannels}`}
+          {checkedCount > 0 && (
+            <span className="ml-2 text-slate-600">
+              {onlineCount} online · {offlineCount} offline
+            </span>
+          )}
         </span>
         {hasFilters && (
           <button
@@ -134,6 +249,7 @@ export function ChannelSidebar({
                   channel={channel}
                   isActive={channel.id === activeChannelId}
                   isFavorite={favorites.has(channel.id)}
+                  status={statuses[channel.id] ?? 'unknown'}
                   onSelect={onSelect}
                   onToggleFavorite={onToggleFavorite}
                 />

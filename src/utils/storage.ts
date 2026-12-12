@@ -4,6 +4,7 @@ const PLAYLIST_KEY = 'tvpro.playlists.v1'
 const FAVORITES_KEY = 'tvpro.favorites.v1'
 const LAST_CHANNEL_KEY = 'tvpro.lastChannel.v1'
 const PROXY_MODE_KEY = 'tvpro.proxyMode.v1'
+const HIDE_OFFLINE_KEY = 'tvpro.hideOffline.v1'
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback
@@ -93,4 +94,20 @@ export function loadProxyMode(): ProxyMode {
 
 export function saveProxyMode(mode: ProxyMode): void {
   writeJson(PROXY_MODE_KEY, mode)
+}
+
+/**
+ * Whether the sidebar hides channels that failed their last status check.
+ *
+ * The verdicts themselves are deliberately not persisted — live stream status
+ * changes constantly, so a cached verdict from hours ago is misleading. Only
+ * this preference, which is a durable choice, is remembered.
+ */
+export function loadHideOffline(): boolean {
+  return readJson<boolean>(HIDE_OFFLINE_KEY, false) === true
+}
+
+/** Persists the "hide offline channels" preference. */
+export function saveHideOffline(hidden: boolean): void {
+  writeJson(HIDE_OFFLINE_KEY, hidden)
 }
