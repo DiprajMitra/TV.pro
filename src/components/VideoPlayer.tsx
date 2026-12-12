@@ -3,6 +3,7 @@ import type Hls from 'hls.js'
 import type { ErrorData, Level } from 'hls.js'
 import {
   AlertTriangle,
+  Globe,
   Loader2,
   Maximize,
   Minimize,
@@ -15,12 +16,19 @@ import {
   VolumeX,
   WifiOff,
 } from 'lucide-react'
-import type { Channel, PlaybackError, QualityLevel } from '../types'
+import type { Channel, PlaybackError, PlaybackRoute, ProxyMode, QualityLevel } from '../types'
+import { PROXY_MODE_LABELS } from '../types'
+import { getProxiedUrl } from '../utils/proxy'
+import { usePlaybackFallback } from '../hooks/usePlaybackFallback'
 
 interface VideoPlayerProps {
   channel: Channel | null
   /** Called when playback fails, so the parent can surface a summary of the error. */
   onError?: (error: PlaybackError) => void
+  /** The proxy mode selected in the app, if the parent manages it. */
+  proxyMode?: ProxyMode
+  /** Notified when the player changes its proxy mode. */
+  onProxyModeChange?: (mode: ProxyMode) => void
 }
 
 const CONTROLS_HIDE_DELAY = 2800
@@ -106,7 +114,12 @@ function prefersNativeHls(): boolean {
   return isAppleWebKit
 }
 
-export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
+export function VideoPlayer({
+  channel,
+  onError,
+  proxyMode,
+  onProxyModeChange,
+}: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const hlsRef = useRef<Hls | null>(null)
@@ -125,154 +138,236 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
   const [showControls, setShowControls] = useState(true)
   const [reloadToken, setReloadToken] = useState(0)
 
+  const fallback = usePlaybackFallback()
+
+  // Destructure the stable callbacks so effect dependency arrays can depend on
+  // them individually. Depending on the `fallback` object itself would restart
+  // playback whenever the escalation state changed.
+  const { escalate, settle, currentRoute, startRoute } = fallback
+
+  // The parent may own the mode (so it can persist it); otherwise the player
+  // keeps it locally.
+  const effectiveMode = proxyMode ?? fallback.mode
+  const setEffectiveMode = useCallback(
+    (next: ProxyMode) => {
+      if (proxyMode === undefined) fallback.setMode(next)
+      onProxyModeChange?.(next)
+    },
+    // `fallback.setMode` is a stable state setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [proxyMode, onProxyModeChange],
+  )
+
   const url = channel?.url ?? ''
 
-  /** Loads the stream into the <video> element, tearing down any previous source. */
-  const attachStream = useCallback(() => {
-    const video = videoRef.current
-    if (!video || !url) return
+  /**
+   * Loads the stream into the <video> element on a given route.
+   *
+   * @param sourceUrl The URL to load (already proxy-wrapped when routing via proxy).
+   * @param route     Which route this attempt represents.
+   */
+  const attachStream = useCallback(
+    (sourceUrl: string, route: PlaybackRoute) => {
+      const video = videoRef.current
+      if (!video || !sourceUrl) return
 
-    // Always tear down the previous source before attaching a new one.
-    if (hlsRef.current) {
-      hlsRef.current.destroy()
-      hlsRef.current = null
-    }
-    video.removeAttribute('src')
-    video.load()
+      // Always tear down the previous source before attaching a new one.
+      if (hlsRef.current) {
+        hlsRef.current.destroy()
+        hlsRef.current = null
+      }
+      video.removeAttribute('src')
+      video.load()
 
-    setError(null)
-    setLevels([])
-    setCurrentLevel(-1)
-    setIsBuffering(true)
-    setIsPlaying(false)
+      setError(null)
+      setLevels([])
+      setCurrentLevel(-1)
+      setIsBuffering(true)
+      setIsPlaying(false)
 
-    const mixedContent = detectMixedContent(url)
-    if (mixedContent) {
-      setError(mixedContent)
-      setIsBuffering(false)
-      onError?.(mixedContent)
-      return
-    }
-
-    const isHlsSource = /\.m3u8(\?.*)?$/i.test(url)
-
-    if (!isHlsSource) {
-      // Native playback for MP4/WebM and any other format the browser understands.
-      video.src = url
-      return
-    }
-
-    // Safari and iOS play HLS natively — use the browser's own pipeline there.
-    if (prefersNativeHls() && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = url
-      return
-    }
-
-    // hls.js is ~600kB, so it is loaded on demand only for HLS sources.
-    let cancelled = false
-
-    void import('hls.js')
-      .then(({ default: Hls }) => {
-        if (cancelled) return
-        if (!Hls.isSupported()) {
-          // No MSE support — fall back to whatever the browser can play natively.
-          video.src = url
-          return
-        }
-
-        // hls.js recovery helpers return void, so we track attempts ourselves
-        // to guarantee we only try to recover once per error type.
-        let networkRecoveryAttempted = false
-        let mediaRecoveryAttempted = false
-
-        const hls: Hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: true,
-          backBufferLength: 90,
-          maxBufferLength: 30,
-          capLevelToPlayerSize: true,
-          startLevel: -1,
-        })
-        hlsRef.current = hls
-
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          const manifestLevels = hls.levels ?? []
-          setLevels(
-            manifestLevels.map((level: Level, index: number) => ({
-              id: index,
-              label: level.height ? `${level.height}p` : `Level ${index + 1}`,
-              height: level.height,
-              bitrate: level.bitrate,
-            })),
-          )
-          setCurrentLevel(hls.currentLevel)
-          setIsBuffering(false)
-        })
-
-        hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
-          setCurrentLevel(hls.autoLevelEnabled ? -1 : data.level)
-        })
-
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return
-
-          const fail = (described: PlaybackError) => {
-            setError(described)
-            setIsBuffering(false)
-            onError?.(described)
-          }
-
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR: {
-              // Attempt one silent recovery before surfacing the error to the user.
-              if (!networkRecoveryAttempted) {
-                networkRecoveryAttempted = true
-                hls.startLoad()
-                return
-              }
-              fail(describeHlsError(data))
-              break
-            }
-            case Hls.ErrorTypes.MEDIA_ERROR: {
-              if (!mediaRecoveryAttempted) {
-                mediaRecoveryAttempted = true
-                hls.recoverMediaError()
-                return
-              }
-              fail(describeHlsError(data))
-              break
-            }
-            default: {
-              fail(describeHlsError(data))
-              hls.destroy()
-              hlsRef.current = null
-            }
-          }
-        })
-
-        hls.attachMedia(video)
-        hls.loadSource(url)
-      })
-      .catch(() => {
-        if (cancelled) return
-        const described: PlaybackError = {
-          kind: 'unsupported',
-          title: 'HLS playback unavailable',
-          message: 'The HLS player could not be loaded in this browser.',
-          hint: 'Try a different browser, or open the stream URL directly.',
-        }
-        setError(described)
+      const mixedContent = detectMixedContent(sourceUrl)
+      if (mixedContent) {
+        setError(mixedContent)
         setIsBuffering(false)
-        onError?.(described)
-      })
+        onError?.(mixedContent)
+        return
+      }
 
-    return () => {
-      cancelled = true
-    }
-  }, [url, onError])
+      const isHlsSource = /\.m3u8(\?.*)?$/i.test(sourceUrl)
+
+      if (!isHlsSource) {
+        // Native playback for MP4/WebM and any other format the browser understands.
+        video.src = sourceUrl
+        return
+      }
+
+      // Safari and iOS play HLS natively — use the browser's own pipeline there.
+      if (prefersNativeHls() && video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = sourceUrl
+        return
+      }
+
+      // hls.js is ~600kB, so it is loaded on demand only for HLS sources.
+      let cancelled = false
+
+      void import('hls.js')
+        .then(({ default: Hls }) => {
+          if (cancelled) return
+          if (!Hls.isSupported()) {
+            // No MSE support — fall back to whatever the browser can play natively.
+            video.src = sourceUrl
+            return
+          }
+
+          // hls.js recovery helpers return void, so we track attempts ourselves
+          // to guarantee we only try to recover once per error type.
+          let networkRecoveryAttempted = false
+          let mediaRecoveryAttempted = false
+
+          const hls: Hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: true,
+            backBufferLength: 90,
+            maxBufferLength: 30,
+            capLevelToPlayerSize: true,
+            startLevel: -1,
+            // Detect a dead origin quickly. The default 20s manifest timeout
+            // would stall the proxy fallback for far too long, and the
+            // default 20s per-segment timeout does the same for mid-stream
+            // failures.
+            manifestLoadPolicy: {
+              default: {
+                maxTimeToFirstByteMs: 8000,
+                maxLoadTimeMs: 10000,
+                timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+                errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+              },
+            },
+            playlistLoadPolicy: {
+              default: {
+                maxTimeToFirstByteMs: 8000,
+                maxLoadTimeMs: 10000,
+                timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+                errorRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 2000 },
+              },
+            },
+          })
+          hlsRef.current = hls
+
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            const manifestLevels = hls.levels ?? []
+            setLevels(
+              manifestLevels.map((level: Level, index: number) => ({
+                id: index,
+                label: level.height ? `${level.height}p` : `Level ${index + 1}`,
+                height: level.height,
+                bitrate: level.bitrate,
+              })),
+            )
+            setCurrentLevel(hls.currentLevel)
+            setIsBuffering(false)
+          })
+
+          hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+            setCurrentLevel(hls.autoLevelEnabled ? -1 : data.level)
+          })
+
+          hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (!data.fatal) return
+
+            const described = describeHlsError(data)
+
+            const fail = (final: PlaybackError) => {
+              setError(final)
+              setIsBuffering(false)
+              settle()
+              onError?.(final)
+            }
+
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR: {
+                // A manifest that failed to load will fail again on a plain
+                // reload — the manifest retry policy already burned through
+                // hls.js's own attempts, so escalate straight to the proxy
+                // rather than adding another 20s of waiting.
+                const isManifestError = described.kind === 'manifest'
+
+                // Mid-stream network errors (a dropped segment) are worth one
+                // silent recovery, since the connection may simply have blipped.
+                if (!isManifestError && !networkRecoveryAttempted) {
+                  networkRecoveryAttempted = true
+                  hls.startLoad()
+                  return
+                }
+
+                // A fatal network error is the signature of a CORS block or an
+                // unreachable origin — exactly what the proxy can fix.
+                const nextRoute = escalate(
+                  route,
+                  isManifestError ? 'manifest' : 'network',
+                  effectiveMode,
+                )
+                if (nextRoute === 'proxy') {
+                  hls.destroy()
+                  hlsRef.current = null
+                  setIsBuffering(true)
+                  attachStream(getProxiedUrl(url, true), 'proxy')
+                  return
+                }
+
+                fail(described)
+                break
+              }
+              case Hls.ErrorTypes.MEDIA_ERROR: {
+                if (!mediaRecoveryAttempted) {
+                  mediaRecoveryAttempted = true
+                  hls.recoverMediaError()
+                  return
+                }
+                fail(described)
+                break
+              }
+              default: {
+                fail(described)
+                hls.destroy()
+                hlsRef.current = null
+              }
+            }
+          })
+
+          hls.attachMedia(video)
+          hls.loadSource(sourceUrl)
+        })
+        .catch(() => {
+          if (cancelled) return
+          const described: PlaybackError = {
+            kind: 'unsupported',
+            title: 'HLS playback unavailable',
+            message: 'The HLS player could not be loaded in this browser.',
+            hint: 'Try a different browser, or open the stream URL directly.',
+          }
+          setError(described)
+          setIsBuffering(false)
+          settle()
+          onError?.(described)
+        })
+
+      return () => {
+        cancelled = true
+      }
+    },
+    [url, onError, escalate, settle, effectiveMode],
+  )
 
   useEffect(() => {
-    attachStream()
+    if (!url) return
+
+    // Decide the route for this attempt. In auto mode we always try direct
+    // first — escalation happens later, only if direct playback fails.
+    const route = startRoute(effectiveMode)
+    const sourceUrl = route === 'proxy' ? getProxiedUrl(url, true) : url
+
+    attachStream(sourceUrl, route)
 
     return () => {
       if (hlsRef.current) {
@@ -285,7 +380,9 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
         video.load()
       }
     }
-  }, [attachStream, reloadToken])
+    // `effectiveMode` is what actually changes when the user switches mode;
+    // `reloadToken` forces a fresh attempt after a manual retry.
+  }, [url, effectiveMode, attachStream, reloadToken, startRoute])
 
   // Reflect the element's own media events into React state.
   useEffect(() => {
@@ -295,7 +392,12 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
     const onPlay = () => setIsPlaying(true)
     const onPause = () => setIsPlaying(false)
     const onWaiting = () => setIsBuffering(true)
-    const onPlaying = () => setIsBuffering(false)
+    // The fallback notice stays up until frames are actually flowing, so a
+    // fast proxy connection does not make it flash past unreadably.
+    const onPlaying = () => {
+      setIsBuffering(false)
+      settle()
+    }
     const onCanPlay = () => setIsBuffering(false)
     const onVolumeChange = () => {
       setVolume(video.volume)
@@ -304,6 +406,7 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
     const onMediaError = () => {
       const mediaError = video.error
       if (!mediaError) return
+
       const described: PlaybackError = {
         kind: mediaError.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ? 'unsupported' : 'unknown',
         title:
@@ -316,8 +419,22 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
             : 'The media element failed to load this stream.',
         hint: 'Confirm the URL points to a valid HLS (.m3u8) or MP4 stream.',
       }
+
+      // A native <video> load failure on a direct URL is often a CORS block
+      // too — this is the path taken by MP4 streams and by Safari's native
+      // HLS pipeline, neither of which routes through hls.js.
+      if (mediaError.code === MediaError.MEDIA_ERR_NETWORK) {
+        const nextRoute = escalate(currentRoute(), 'network', effectiveMode)
+        if (nextRoute === 'proxy') {
+          setIsBuffering(true)
+          attachStream(getProxiedUrl(url, true), 'proxy')
+          return
+        }
+      }
+
       setError(described)
       setIsBuffering(false)
+      settle()
       onError?.(described)
     }
 
@@ -338,7 +455,7 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
       video.removeEventListener('volumechange', onVolumeChange)
       video.removeEventListener('error', onMediaError)
     }
-  }, [onError])
+  }, [onError, url, attachStream, escalate, currentRoute, settle, effectiveMode])
 
   // Fullscreen state can change from outside our buttons (Esc key, browser UI).
   useEffect(() => {
@@ -412,6 +529,24 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
     setReloadToken((token) => token + 1)
   }, [])
 
+  /** Cycles the proxy mode: auto → proxy → direct → auto. */
+  const cycleProxyMode = useCallback(() => {
+    const next: ProxyMode =
+      effectiveMode === 'auto' ? 'proxy' : effectiveMode === 'proxy' ? 'direct' : 'auto'
+    setEffectiveMode(next)
+  }, [effectiveMode, setEffectiveMode])
+
+  /** The route actually in use, which may differ from the mode in auto mode. */
+  const activeRoute = fallback.route
+
+  /** Badge text: the mode, plus the route when auto mode has escalated. */
+  const proxyBadge = useMemo(() => {
+    if (effectiveMode === 'auto') {
+      return activeRoute === 'proxy' ? 'Auto → Proxy' : 'Auto'
+    }
+    return PROXY_MODE_LABELS[effectiveMode]
+  }, [effectiveMode, activeRoute])
+
   // Auto-hide the control bar while playing.
   const showControlsTemporarily = useCallback(() => {
     setShowControls(true)
@@ -454,6 +589,36 @@ export function VideoPlayer({ channel, onError }: VideoPlayerProps) {
         autoPlay
         controls={false}
       />
+
+      {/* Proxy mode badge — cycles auto → proxy → direct */}
+      <button
+        type="button"
+        onClick={cycleProxyMode}
+        aria-label={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]}. Click to change.`}
+        title={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]} (click to cycle)`}
+        className={`absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur transition-colors duration-200 ${
+          effectiveMode === 'proxy'
+            ? 'border-accent/50 bg-accent/25 text-white'
+            : effectiveMode === 'direct'
+              ? 'border-white/15 bg-black/60 text-slate-300 hover:text-white'
+              : 'border-white/15 bg-black/60 text-slate-200 hover:text-white'
+        }`}
+      >
+        <Globe
+          className={`h-3 w-3 ${effectiveMode === 'proxy' ? 'text-accent' : 'text-slate-400'}`}
+        />
+        {proxyBadge}
+      </button>
+
+      {/* Fallback notice while auto mode escalates to the proxy */}
+      {fallback.isFallingBack && (
+        <div className="absolute inset-x-0 top-4 z-10 flex justify-center px-3">
+          <div className="flex items-center gap-2 rounded-full border border-accent/40 bg-black/85 px-3 py-1.5 text-xs font-medium text-white backdrop-blur animate-fade-in">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+            Direct playback failed — retrying via proxy…
+          </div>
+        </div>
+      )}
 
       {/* Click-to-toggle playback over the video surface */}
       {!error && (
