@@ -74,7 +74,11 @@ function describeHlsError(data: ErrorData): PlaybackError {
   const detail = data.details ?? ''
 
   if (data.type === 'networkError') {
-    if (detail.includes('manifestLoadError') || detail.includes('manifestLoadTimeOut')) {
+    if (
+      detail.includes('manifestLoadError') ||
+      detail.includes('manifestLoadTimeOut') ||
+      detail.includes('manifestParsingError')
+    ) {
       return {
         kind: 'manifest',
         title: 'Stream unavailable',
@@ -776,7 +780,10 @@ export function VideoPlayer(
 
       {/* Error state */}
       {error && (
-        <div className="absolute inset-0 flex items-center justify-center bg-ink-950/95 p-6">
+        <div
+          data-testid="player-error"
+          className="absolute inset-0 flex items-center justify-center bg-ink-950/95 p-6"
+        >
           <div className="max-w-md animate-fade-in text-center">
             <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-accent/15 text-accent">
               <ErrorIcon className="h-7 w-7" />
