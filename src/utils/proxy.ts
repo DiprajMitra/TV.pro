@@ -11,7 +11,7 @@
  * hardcoded one.
  */
 
-import type { ProxyMode } from '../types'
+import type { ProxyEndpoint, ProxyMode } from '../types'
 
 /**
  * Base URL of the deployed Cloudflare Worker.
@@ -151,6 +151,34 @@ export function needsProxyForMixedContent(url: string): boolean {
   if (typeof window === 'undefined') return false
   if (window.location.protocol !== 'https:') return false
   return url.startsWith('http://')
+}
+
+/**
+ * The proxy endpoint to route a playlist's requests through.
+ *
+ * A playlist's own pin wins over the global selection — the pin is what
+ * "Proxy for the current playlist" sets. When nothing is pinned, the globally
+ * active endpoint is used.
+ *
+ * The rule lives here rather than at each call site because two very
+ * different paths need it: the viewer's own playlist and the admin's curated
+ * playlists. They have to resolve to the same endpoint, or a playlist the
+ * admin published would load for the admin and fail for everybody else.
+ *
+ * @param endpoints The configured proxy endpoints.
+ * @param activeId  The globally active endpoint id.
+ * @param pinnedId  The endpoint id pinned to this playlist, if any.
+ */
+export function resolveProxyBase(
+  endpoints: ProxyEndpoint[],
+  activeId: string,
+  pinnedId?: string | null,
+): string | undefined {
+  const pinned = pinnedId ? endpoints.find((endpoint) => endpoint.id === pinnedId) : undefined
+  if (pinned) return pinned.url
+
+  const active = endpoints.find((endpoint) => endpoint.id === activeId)
+  return active?.url ?? endpoints[0]?.url
 }
 
 /**

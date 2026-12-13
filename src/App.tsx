@@ -40,6 +40,7 @@ import { PROXY_MODE_LABELS } from './types'
 import { looksLikePlaylist, parseM3U } from './utils/m3uParser'
 import {
   fetchPlaylistText,
+  resolveProxyBase,
   setKnownProxyBases,
   unwrapProxiedUrl,
 } from './utils/proxy'
@@ -485,10 +486,7 @@ export default function App() {
       // A name the user typed wins; otherwise the name the playlist was
       // already saved under is kept, so re-loading never renames it.
       const effectiveLabel = label?.trim() || saved?.label || undefined
-      const endpoint = effectiveProxyId
-        ? proxyEndpoints.find((item) => item.id === effectiveProxyId)
-        : undefined
-      const proxyBase = endpoint?.url ?? activeProxyBase
+      const proxyBase = resolveProxyBase(proxyEndpoints, activeProxyId, effectiveProxyId)
 
       try {
         // The URL's extension is never consulted: playlists are routinely
