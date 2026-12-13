@@ -11,6 +11,8 @@ import {
 } from '../utils/adminStorage'
 import { activeSportsChannels, activeSportsPlaylists, sportsConfigOf } from '../utils/sportsStorage'
 import { parseM3U } from '../utils/m3uParser'
+import { fetchPlaylistText, resolveProxyBase } from '../utils/proxy'
+import { loadProxySettings } from '../utils/storage'
 
 /** How long a published-dataset fetch may take before it is abandoned. */
 /**
@@ -186,6 +188,27 @@ export function useAdminContent(syncEndpoint: string): AdminContent {
 }
 
 /**
+ * The proxy base the curated playlists are fetched through.
+ *
+ * The curated playlists are fetched by the *viewer*, on the viewer's own
+ * device, with the viewer's own proxy configuration. That is deliberate: the
+ * admin publishes a URL, not a copy of the playlist, and the provider may
+ * well need a proxy the admin's browser happened to have and the visitor's
+ * does not.
+ *
+ * Read once per mount — the endpoints change only when the user edits them,
+ * and the curated playlists are re-fetched when the dataset changes anyway.
+ */
+function useCuratedProxyBase(): string | undefined {
+  const { endpoints, activeId } = useMemo(() => loadProxySettings(), [])
+
+  return useMemo(
+    () => resolveProxyBase(endpoints, activeId),
+    [endpoints, activeId],
+  )
+}
+
+/**
  * Parses a curated playlist and returns its channels.
  *
  * The channels are appended to whatever the viewer has loaded themselves, so
@@ -200,6 +223,9 @@ export function useAdminPlaylistChannels(
 
   /** The identity of the current playlist set, used to avoid refetching. */
   const key = useMemo(() => playlists.map((playlist) => playlist.id).join('|'), [playlists])
+
+  /** The proxy the curated playlists are fetched through. */
+  const proxyBase = useCuratedProxyBase()
 
   useEffect(() => {
     let cancelled = false
@@ -220,13 +246,17 @@ export function useAdminPlaylistChannels(
 
       for (const playlist of playlists) {
         try {
-          const response = await fetch(playlist.url, { mode: 'cors', cache: 'no-store' })
-          if (!response.ok) {
-            failures.push(`${playlist.name}: server responded with ${response.status}`)
-            continue
-          }
-
-          const text = await response.text()
+          // The URL's extension is never consulted, and the fetch is not a
+          // bare CORS request: a provider that sends no
+          // `Access-Control-Allow-Origin` would otherwise yield nothing at
+          // all, silently. In `auto` mode the direct attempt is tried first
+          // and the proxy is the fallback, so a provider that does send the
+          // header is never proxied needlessly.
+          const { text } = await fetchPlaylistText(
+            playlist.url,
+            playlist.proxyMode,
+            proxyBase,
+          )
           const parsed = parseM3U(text, playlist.url)
 
           for (const channel of parsed.channels) {
@@ -259,7 +289,7 @@ export function useAdminPlaylistChannels(
     // `key` is the identity of the playlist set; the objects themselves are
     // re-created on every dataset change, which would refetch needlessly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, proxyBase])
 
   return { channels, isLoading, error }
 }
@@ -282,6 +312,9 @@ export function useSportsPlaylistChannels(
   /** The identity of the current playlist set, used to avoid refetching. */
   const key = useMemo(() => playlists.map((playlist) => playlist.id).join('|'), [playlists])
 
+  /** The proxy the curated playlists are fetched through. */
+  const proxyBase = useCuratedProxyBase()
+
   useEffect(() => {
     let cancelled = false
 
@@ -301,13 +334,14 @@ export function useSportsPlaylistChannels(
 
       for (const playlist of playlists) {
         try {
-          const response = await fetch(playlist.url, { mode: 'cors', cache: 'no-store' })
-          if (!response.ok) {
-            failures.push(`${playlist.name}: server responded with ${response.status}`)
-            continue
-          }
-
-          const text = await response.text()
+          // The same rule as the general curated playlists: the direct
+          // request is tried first, and the proxy is the fallback for a
+          // provider that sends no CORS headers.
+          const { text } = await fetchPlaylistText(
+            playlist.url,
+            playlist.proxyMode,
+            proxyBase,
+          )
           const parsed = parseM3U(text, playlist.url)
 
           for (const channel of parsed.channels) {
@@ -347,7 +381,7 @@ export function useSportsPlaylistChannels(
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, proxyBase])
 
   return { channels, isLoading, error }
 }

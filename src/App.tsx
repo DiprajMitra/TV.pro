@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Globe,
@@ -165,6 +166,25 @@ export default function App() {
   const adminPlaylistChannels = useAdminPlaylistChannels(adminContent.playlists)
 
   /**
+   * The channels of the M3U playlists the admin designated as sports content.
+   *
+   * These feed the Sports Hub *and* the sidebar. A playlist the admin added
+   * under the Sports tab is a normal playlist to the viewer, and a list they
+   * cannot reach is a list that did not load.
+   */
+  const sportsPlaylistChannels = useSportsPlaylistChannels(adminContent.sportsPlaylists)
+
+  /**
+   * Why a published playlist could not be loaded, if one could not.
+   *
+   * A curated playlist that fails is silent otherwise: the sidebar is simply
+   * shorter, and "this provider is down" is indistinguishable from "this
+   * provider was never published".
+   */
+  const curatedLoadError =
+    adminPlaylistChannels.error ?? sportsPlaylistChannels.error
+
+  /**
    * Every channel the viewer can watch.
    *
    * The curated streams come first, then the channels from the admin's
@@ -179,18 +199,25 @@ export default function App() {
   const channels = useMemo(() => {
     const curated = adminPlaylistChannels.channels
     const featured = adminContent.featured
+    const sports = sportsPlaylistChannels.channels
 
     // A channel that appears in both the curated and the viewer's own list is
     // only shown once — the curated copy wins, because it is the one the
     // admin curated.
-    const curatedIds = new Set([...featured, ...curated].map((channel) => channel.id))
+    const curatedIds = new Set([...featured, ...curated, ...sports].map((channel) => channel.id))
 
     return [
       ...featured,
       ...curated,
+      ...sports,
       ...userChannels.filter((channel) => !curatedIds.has(channel.id)),
     ]
-  }, [adminContent.featured, adminPlaylistChannels.channels, userChannels])
+  }, [
+    adminContent.featured,
+    adminPlaylistChannels.channels,
+    sportsPlaylistChannels.channels,
+    userChannels,
+  ])
 
   /**
    * The channels the Sports Hub offers.
@@ -200,7 +227,6 @@ export default function App() {
    * content. The hand-tagged ones come first — they are the ones the admin
    * picked deliberately.
    */
-  const sportsPlaylistChannels = useSportsPlaylistChannels(adminContent.sportsPlaylists)
 
   const sportsChannels = useMemo(() => {
     const curated = adminContent.sportsChannels
@@ -969,6 +995,20 @@ export default function App() {
           </span>
         )}
 
+        {/* A published playlist that could not be loaded. Without this the
+            sidebar would simply be shorter, and the viewer would have no
+            idea that a channel was missing rather than never offered. */}
+        {curatedLoadError && (
+          <span
+            role="status"
+            className="hidden items-center gap-1.5 text-xs text-amber-400/90 sm:inline-flex"
+            title={curatedLoadError}
+          >
+            <AlertTriangle className="h-3 w-3" />
+            A published playlist failed to load
+          </span>
+        )}
+
         {/* The endpoint the requests are routed through. */}
         <ProxySwitcher
           endpoints={proxyEndpoints}
@@ -1095,6 +1135,7 @@ export default function App() {
               isChecking={streamStatus.isChecking}
               progress={streamStatus.progress}
               hideOffline={hideOffline}
+              loadError={curatedLoadError}
               onSearchChange={setSearchQuery}
               onGroupChange={setActiveGroup}
               onSelect={selectChannel}

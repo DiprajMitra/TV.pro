@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Activity, EyeOff, ListFilter, Loader2, Search, Star, X } from 'lucide-react'
+import { Activity, AlertTriangle, EyeOff, ListFilter, Loader2, Search, Star, X } from 'lucide-react'
 import type { Channel, ChannelStatus } from '../types'
 import { FEATURED_GROUP } from '../types/admin'
 import ChannelListItem from './ChannelListItem'
@@ -21,6 +21,13 @@ interface ChannelSidebarProps {
   progress: { completed: number; total: number; online: number; offline: number } | null
   /** Whether channels known to be offline are hidden. */
   hideOffline: boolean
+  /**
+   * Why a published playlist could not be loaded, if one could not.
+   *
+   * Shown when the list is empty, because "no channels" and "a provider is
+   * down" look identical otherwise.
+   */
+  loadError?: string | null
   onSearchChange: (value: string) => void
   onGroupChange: (group: string) => void
   onSelect: (channel: Channel) => void
@@ -43,6 +50,7 @@ export function ChannelSidebar({
   isChecking,
   progress,
   hideOffline,
+  loadError,
   onSearchChange,
   onGroupChange,
   onSelect,
@@ -247,8 +255,26 @@ export function ChannelSidebar({
       <div className="flex-1 overflow-y-auto px-2 pb-4">
         {channels.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
-            <Star className="h-8 w-8 text-slate-700" />
-            <p className="text-sm text-slate-500">No channels match your filters.</p>
+            {loadError ? (
+              <>
+                <AlertTriangle className="h-8 w-8 text-amber-500/70" />
+                <p className="text-sm text-slate-400">A published playlist failed to load.</p>
+                <p className="text-xs text-slate-600">{loadError}</p>
+              </>
+            ) : hasFilters ? (
+              <>
+                <Star className="h-8 w-8 text-slate-700" />
+                <p className="text-sm text-slate-500">No channels match your filters.</p>
+              </>
+            ) : (
+              <>
+                <Star className="h-8 w-8 text-slate-700" />
+                <p className="text-sm text-slate-500">No channels yet.</p>
+                <p className="text-xs text-slate-600">
+                  Load a playlist to get started.
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <ul className="space-y-0.5">
