@@ -249,6 +249,12 @@ A device that has visited the dashboard once has the endpoint in
 `localStorage` too, which is how the second device in the workflow above picks
 it up without a rebuild.
 
+An **empty** store does not shadow a device's own dataset. "Nothing has been
+published yet" and "the published content is empty" are different things, and
+conflating them would hide the admin's playlists from the very device that is
+about to publish them — the moment the endpoint is configured, the store is
+read, and an empty one would win.
+
 #### What the player does with it
 
 - Every **published** curated playlist is fetched automatically and its

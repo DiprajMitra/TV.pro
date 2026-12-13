@@ -604,6 +604,52 @@ async function main() {
     await viewerContext.close()
 
     /* ---------------------------------------------------------------- */
+    console.log('\nAn empty store does not hide a local dataset')
+    /* ---------------------------------------------------------------- */
+
+    // The store is empty right now — nothing has been published. The device
+    // below has a dataset of its own, and the store must not shadow it: an
+    // empty store means "nothing has been published yet", not "the published
+    // content is empty". Otherwise the admin sees an empty sidebar on the
+    // very device that is about to publish.
+    const emptyStoreContext = await browser.newContext()
+    const emptyStorePage = await emptyStoreContext.newPage()
+    await seedProxy(emptyStorePage, proxyBase)
+    await emptyStorePage.addInitScript((endpoint) => {
+      window.localStorage.setItem('tvpro.admin.syncEndpoint.v1', endpoint)
+    }, base)
+
+    await emptyStorePage.goto(`${base}/`, { waitUntil: 'domcontentloaded' })
+    await writeDataset(emptyStorePage, {
+      playlists: [
+        {
+          id: 'apl-local',
+          name: 'Local only',
+          url: `${providerBase}/curated.m3u`,
+          proxyMode: 'auto',
+          active: true,
+          order: 0,
+        },
+      ],
+      channels: [],
+      sports: { playlists: [], channels: [], matchLinks: [] },
+      updatedAt: Date.now(),
+    })
+    await emptyStorePage.reload({ waitUntil: 'domcontentloaded' })
+
+    const localNames = await waitFor(async () => {
+      const current = await sidebarChannelNames(emptyStorePage)
+      return current.includes('Curated Sport One') ? current : null
+    })
+    check(
+      'a local dataset survives an empty shared store',
+      localNames.includes('Curated Sport One'),
+      localNames.join(', '),
+    )
+
+    await emptyStoreContext.close()
+
+    /* ---------------------------------------------------------------- */
     console.log('\nThe token survives a reload')
     /* ---------------------------------------------------------------- */
 

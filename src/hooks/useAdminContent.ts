@@ -152,7 +152,25 @@ export function useAdminContent(syncEndpoint: string): AdminContent {
 
         // The shared store is unreachable — fall back to the local copy
         // rather than showing the viewer nothing.
-        setState(published ?? loadAdminState())
+        if (!published) {
+          setState(loadAdminState())
+          return
+        }
+
+        // The store answered, but it holds nothing. An empty store means
+        // "nothing has been published yet", not "the published content is
+        // empty" — and treating it as the latter would hide the admin's
+        // own dataset from the very device that is about to publish it,
+        // because the moment the endpoint is configured the store shadows
+        // the local copy.
+        const sports = sportsConfigOf(published)
+        const empty =
+          published.playlists.length === 0 &&
+          published.channels.length === 0 &&
+          sports.playlists.length === 0 &&
+          sports.channels.length === 0
+
+        setState(empty ? loadAdminState() : published)
       } finally {
         if (!cancelled) setIsLoading(false)
       }
