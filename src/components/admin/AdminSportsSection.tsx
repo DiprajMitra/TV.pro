@@ -45,6 +45,12 @@ interface AdminSportsSectionProps {
    * count plus a separate error channel.
    */
   onPreview: (url: string) => Promise<{ count: number } | { error: string }>
+  /**
+   * Whether the playlists below have reached the shared store.
+   *
+   * Until they have, they are on this device only.
+   */
+  published: boolean
 }
 
 /**
@@ -63,6 +69,7 @@ export function AdminSportsSection({
   liveMatches,
   matchesLoading,
   onPreview,
+  published,
 }: AdminSportsSectionProps) {
   /* --- Sports playlists ------------------------------------------------- */
 
@@ -269,8 +276,18 @@ export function AdminSportsSection({
           <h2 className="font-display text-lg tracking-wide text-white">Sports playlists</h2>
           <p className="mt-0.5 text-xs text-slate-500">
             The M3U files the Sports Hub draws its channels from. Their channels join the strip at
-            the top of the hub and the fallback list on every match card.
+            the top of the hub, the fallback list on every match card, and the channel list in the
+            player.
           </p>
+          {!published && (
+            <p
+              role="status"
+              data-testid="admin-sports-local-notice"
+              className="mt-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+            >
+              On this device only until you publish them to the shared store.
+            </p>
+          )}
         </header>
 
         <form

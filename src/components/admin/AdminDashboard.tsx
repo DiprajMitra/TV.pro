@@ -75,10 +75,20 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
   const [tab, setTab] = useState<TabId>('playlists')
   const [notice, setNotice] = useState<{ message: string; ok: boolean } | null>(null)
 
-  // The sync configuration lives in sessionStorage, so it does not outlive the tab.
+  // The sync configuration is remembered on this device, so the admin does
+  // not have to retype the token after every tab close.
   const [syncEndpoint, setSyncEndpoint] = useState(() => loadSyncEndpoint())
   const [syncToken, setSyncToken] = useState(() => loadSyncToken())
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'ok' | 'error'>('idle')
+
+  /**
+   * When the shared store was last published, or null when it never was.
+   *
+   * The admin needs to know whether what they are looking at has actually
+   * reached the store. Without this, a dashboard whose playlists are still
+   * local looks exactly like one that has published them.
+   */
+  const [publishedAt, setPublishedAt] = useState<number | null>(null)
 
   const [testing, setTesting] = useState<AdminChannel | null>(null)
 
@@ -277,7 +287,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
    * Publishes the dataset to the shared store.
    *
    * The token is saved so the next change can be published without typing it
-   * again, but it lives in `sessionStorage` — it disappears with the tab.
+   * again, and it is remembered on this device rather than dying with the tab.
    */
   const publish = useCallback(async () => {
     const endpoint = syncEndpoint.trim()
@@ -301,6 +311,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
     }
 
     setSyncState('ok')
+    setPublishedAt(Date.now())
     setNotice({ message: 'Published to the shared store.', ok: true })
   }, [syncEndpoint, syncToken, state])
 
@@ -328,6 +339,8 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
 
     commit(published)
     setSyncState('ok')
+    // The store holds a copy now, so the dashboard is in step with it.
+    setPublishedAt(published.updatedAt || Date.now())
     setNotice({
       message: `Pulled ${published.playlists.length} playlists and ${published.channels.length} streams.`,
       ok: true,
@@ -340,6 +353,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
     setSyncEndpoint('')
     setSyncToken('')
     setSyncState('idle')
+    setPublishedAt(null)
   }, [])
 
   const activePlaylists = useMemo(
@@ -380,6 +394,16 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
    * not hit storage on every pass.
    */
   const syncConfigured = syncEndpoint.trim().length > 0 && syncToken.trim().length > 0
+
+  /**
+   * Whether what is on screen has reached the shared store.
+   *
+   * The store is only written when the admin presses Publish, so a dashboard
+   * whose playlists are still local looks exactly like one that has published
+   * them — and the tabs below say "published to every visitor", which is the
+   * one thing the admin most needs to be true.
+   */
+  const published = syncConfigured && publishedAt !== null
 
   return (
     <div className="min-h-screen bg-ink-950">
@@ -474,8 +498,42 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
 
           <p className="mb-3 text-xs text-slate-500">
             Optional. Point this at the Cloudflare worker&apos;s KV store and the curated lists
-            reach every visitor of the player, on any device. The token stays in this tab.
+            reach every visitor of the player, on any device. The token is remembered on this
+            device.
           </p>
+
+          {/* Whether the store actually holds what the admin is looking at.
+              A configured store that was never published looks exactly like a
+              published one from the dashboard alone, and the difference is
+              whether any visitor sees the playlists at all. */}
+          {!syncConfigured ? (
+            <p
+              role="status"
+              data-testid="admin-sync-local-notice"
+              className="mb-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200"
+            >
+              Your playlists are only on this device. Set a worker endpoint and an admin token,
+              then publish, and they will reach every visitor of the player.
+            </p>
+          ) : publishedAt === null ? (
+            <p
+              role="status"
+              data-testid="admin-sync-unpublished-notice"
+              className="mb-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200"
+            >
+              Not published yet. The playlists below are on this device only — press Publish to
+              send them to the shared store.
+            </p>
+          ) : (
+            <p
+              role="status"
+              data-testid="admin-sync-published-notice"
+              className="mb-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200"
+            >
+              Published to the shared store {new Date(publishedAt).toLocaleString()}. Press
+              Publish again after any change, or the store keeps the older copy.
+            </p>
+          )}
 
           <div className="grid gap-3 lg:grid-cols-[1.4fr_1fr_auto_auto_auto]">
             <label className="block">
@@ -577,6 +635,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
             onRemove={deletePlaylist}
             onMove={shiftPlaylist}
             onPreview={previewPlaylist}
+            published={published}
           />
         ) : tab === 'channels' ? (
           <AdminChannelManager
@@ -594,6 +653,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
             liveMatches={liveMatches}
             matchesLoading={matchesLoading}
             onPreview={previewPlaylist}
+            published={published}
           />
         )}
 

@@ -30,6 +30,13 @@ interface AdminPlaylistManagerProps {
    * count plus a separate error channel.
    */
   onPreview: (url: string) => Promise<{ count: number } | { error: string }>
+  /**
+   * Whether the playlists below have reached the shared store.
+   *
+   * Until they have, they are on this device only — and copy that says
+   * otherwise would be a lie the admin has no way to spot.
+   */
+  published: boolean
 }
 
 type EditingId = string | null
@@ -48,6 +55,7 @@ export function AdminPlaylistManager({
   onRemove,
   onMove,
   onPreview,
+  published,
 }: AdminPlaylistManagerProps) {
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
@@ -122,7 +130,9 @@ export function AdminPlaylistManager({
       <header className="mb-4">
         <h2 className="font-display text-lg tracking-wide text-white">Playlist manager</h2>
         <p className="mt-0.5 text-xs text-slate-500">
-          Remote M3U playlists published to every visitor of the player.
+          {published
+            ? 'Remote M3U playlists published to every visitor of the player.'
+            : 'Remote M3U playlists. These are on this device only until you publish them to the shared store.'}
         </p>
       </header>
 

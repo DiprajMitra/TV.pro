@@ -430,21 +430,38 @@ export function saveSyncEndpoint(endpoint: string): void {
   }
 }
 
-/** Reads the sync bearer token from `sessionStorage`. */
+/**
+ * Reads the sync bearer token.
+ *
+ * The token is remembered in `localStorage`, with `sessionStorage` read as a
+ * fallback so a token set by an older build is not lost.
+ *
+ * It was session-only before, which meant the admin had to retype it after
+ * every tab close — and a dashboard that cannot publish is a dashboard whose
+ * playlists reach nobody. The token's scope is "publish to the shared store
+ * of this one worker", and the admin password is already kept the same way.
+ */
 export function loadSyncToken(): string {
   if (typeof window === 'undefined') return ''
   try {
-    return window.sessionStorage.getItem(ADMIN_SYNC_TOKEN_KEY) ?? ''
+    return (
+      window.localStorage.getItem(ADMIN_SYNC_TOKEN_KEY) ??
+      window.sessionStorage.getItem(ADMIN_SYNC_TOKEN_KEY) ??
+      ''
+    )
   } catch {
     return ''
   }
 }
 
-/** Persists the sync bearer token in `sessionStorage`. */
+/** Remembers the sync bearer token. */
 export function saveSyncToken(token: string): void {
   if (typeof window === 'undefined') return
   try {
-    window.sessionStorage.setItem(ADMIN_SYNC_TOKEN_KEY, token.trim())
+    window.localStorage.setItem(ADMIN_SYNC_TOKEN_KEY, token.trim())
+    // The session copy is now redundant, and leaving it behind would mean a
+    // cleared token still read back from the fallback.
+    window.sessionStorage.removeItem(ADMIN_SYNC_TOKEN_KEY)
   } catch {
     // ignore
   }
@@ -455,6 +472,7 @@ export function clearSyncConfig(): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.removeItem(ADMIN_SYNC_ENDPOINT_KEY)
+    window.localStorage.removeItem(ADMIN_SYNC_TOKEN_KEY)
     window.sessionStorage.removeItem(ADMIN_SYNC_TOKEN_KEY)
   } catch {
     // ignore
