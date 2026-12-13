@@ -1,0 +1,570 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Cloud,
+  CloudOff,
+  Download,
+  LogOut,
+  Upload,
+  Radio,
+  ListVideo,
+  Loader2,
+  Check,
+  AlertTriangle,
+} from 'lucide-react'
+import type { AdminChannel, AdminPlaylist, AdminState } from '../../types/admin'
+import { FEATURED_GROUP } from '../../types/admin'
+import {
+  addAdminChannel,
+  addAdminPlaylist,
+  clearSyncConfig,
+  exportAdminState,
+  fetchPublishedState,
+  loadAdminState,
+  loadSyncEndpoint,
+  loadSyncToken,
+  moveAdminChannel,
+  moveAdminPlaylist,
+  parseAdminBackup,
+  publishAdminState,
+  removeAdminChannel,
+  removeAdminPlaylist,
+  saveAdminState,
+  saveSyncEndpoint,
+  saveSyncToken,
+  updateAdminChannel,
+  updateAdminPlaylist,
+} from '../../utils/adminStorage'
+import { parseM3U } from '../../utils/m3uParser'
+import { signOutAdmin } from '../../router'
+import AdminStatsCards from './AdminStatsCards'
+import AdminPlaylistManager from './AdminPlaylistManager'
+import AdminChannelManager from './AdminChannelManager'
+import StreamPreviewModal from './StreamPreviewModal'
+
+interface AdminDashboardProps {
+  /** The proxy base the health card probes. */
+  proxyBase: string
+  /** Called when the admin signs out, so the router can show the login screen. */
+  onSignOut: () => void
+}
+
+
+
+/**
+ * The sections the dashboard offers.
+ *
+ * The sports tab is added by the Sports Hub, so the type lives here rather
+ * than in a shared module — it describes this component's own navigation.
+ */
+type TabId = 'playlists' | 'channels'
+
+const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
+  { id: 'playlists', label: 'Playlists', icon: <ListVideo className="h-3.5 w-3.5" /> },
+  { id: 'channels', label: 'Single streams', icon: <Radio className="h-3.5 w-3.5" /> },
+]
+
+/**
+ * The admin dashboard.
+ *
+ * It owns the curated dataset and every mutation of it. The dataset is held
+ * in one place — React state — and written to `localStorage` on every change,
+ * so there is never a second copy that can drift.
+ */
+export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
+  const [state, setState] = useState<AdminState>(() => loadAdminState())
+  const [tab, setTab] = useState<TabId>('playlists')
+  const [notice, setNotice] = useState<{ message: string; ok: boolean } | null>(null)
+
+  // The sync configuration lives in sessionStorage, so it does not outlive the tab.
+  const [syncEndpoint, setSyncEndpoint] = useState(() => loadSyncEndpoint())
+  const [syncToken, setSyncToken] = useState(() => loadSyncToken())
+  const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'ok' | 'error'>('idle')
+
+  const [testing, setTesting] = useState<AdminChannel | null>(null)
+
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  /** Applies a change to the dataset and persists it. */
+  const commit = useCallback((next: AdminState) => {
+    setState(next)
+    saveAdminState(next)
+  }, [])
+
+  // Show a transient notice about the last action.
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  const addPlaylist = useCallback(
+    (playlist: Omit<AdminPlaylist, 'id' | 'order'>) => {
+      commit(addAdminPlaylist(state, playlist))
+      setNotice({ message: `Added "${playlist.name}".`, ok: true })
+    },
+    [commit, state],
+  )
+
+  const editPlaylist = useCallback(
+    (id: string, changes: Partial<Omit<AdminPlaylist, 'id'>>) => {
+      commit(updateAdminPlaylist(state, id, changes))
+    },
+    [commit, state],
+  )
+
+  const deletePlaylist = useCallback(
+    (id: string) => {
+      commit(removeAdminPlaylist(state, id))
+      setNotice({ message: 'Playlist removed.', ok: true })
+    },
+    [commit, state],
+  )
+
+  const shiftPlaylist = useCallback(
+    (id: string, offset: number) => {
+      commit(moveAdminPlaylist(state, id, offset))
+    },
+    [commit, state],
+  )
+
+  const addChannel = useCallback(
+    (channel: Omit<AdminChannel, 'id' | 'order'>) => {
+      commit(addAdminChannel(state, channel))
+      setNotice({ message: `Added "${channel.title}".`, ok: true })
+    },
+    [commit, state],
+  )
+
+  const editChannel = useCallback(
+    (id: string, changes: Partial<Omit<AdminChannel, 'id'>>) => {
+      commit(updateAdminChannel(state, id, changes))
+    },
+    [commit, state],
+  )
+
+  const deleteChannel = useCallback(
+    (id: string) => {
+      commit(removeAdminChannel(state, id))
+      setNotice({ message: 'Stream removed.', ok: true })
+    },
+    [commit, state],
+  )
+
+  const shiftChannel = useCallback(
+    (id: string, offset: number) => {
+      commit(moveAdminChannel(state, id, offset))
+    },
+    [commit, state],
+  )
+
+  /**
+   * Fetches a playlist and counts its channels.
+   *
+   * The fetch is direct: the admin wants to know whether the playlist itself
+   * is reachable, and a proxy in the middle would hide a broken provider.
+   */
+  const previewPlaylist = useCallback(async (url: string) => {
+    try {
+      const response = await fetch(url, { mode: 'cors', cache: 'no-store' })
+      if (!response.ok) {
+        return { error: `The server responded with ${response.status} ${response.statusText}.` }
+      }
+
+      const text = await response.text()
+      if (!text.includes('#EXT')) {
+        return { error: 'That URL did not return an M3U playlist.' }
+      }
+
+      const parsed = parseM3U(text, url)
+      if (parsed.channels.length === 0) {
+        return { error: 'No playable channels were found in that playlist.' }
+      }
+
+      return { count: parsed.channels.length }
+    } catch (error) {
+      return {
+        error:
+          error instanceof TypeError
+            ? 'Could not reach that URL. It may block cross-origin requests from the browser.'
+            : error instanceof Error
+              ? error.message
+              : 'Unknown error while fetching the playlist.',
+      }
+    }
+  }, [])
+
+  /**
+   * Downloads the dataset as a JSON file.
+   *
+   * The file is built from the in-memory state rather than read back out of
+   * storage, so it always reflects what the admin sees.
+   */
+  const exportJson = useCallback(() => {
+    const blob = new Blob([exportAdminState(state)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `tvpro-admin-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    setNotice({ message: 'Backup exported.', ok: true })
+  }, [state])
+
+  /**
+   * Restores a dataset from a JSON file.
+   *
+   * The imported file replaces the current dataset outright — a restore is a
+   * restore, not a merge, and merging would make it impossible to remove an
+   * entry by restoring an older backup.
+   */
+  const importJson = useCallback(
+    async (file: File) => {
+      const text = await file.text()
+      const parsed = parseAdminBackup(text)
+
+      if (!parsed) {
+        setNotice({ message: 'That file is not a TV.Pro admin backup.', ok: false })
+        return
+      }
+
+      commit(parsed)
+      setNotice({
+        message: `Restored ${parsed.playlists.length} playlists and ${parsed.channels.length} streams.`,
+        ok: true,
+      })
+    },
+    [commit],
+  )
+
+  /**
+   * Publishes the dataset to the shared store.
+   *
+   * The token is saved so the next change can be published without typing it
+   * again, but it lives in `sessionStorage` — it disappears with the tab.
+   */
+  const publish = useCallback(async () => {
+    const endpoint = syncEndpoint.trim()
+    const token = syncToken.trim()
+
+    if (!endpoint || !token) {
+      setNotice({ message: 'Set a sync endpoint and an admin token first.', ok: false })
+      return
+    }
+
+    setSyncState('syncing')
+    saveSyncEndpoint(endpoint)
+    saveSyncToken(token)
+
+    const error = await publishAdminState({ endpoint, token }, state)
+
+    if (error) {
+      setSyncState('error')
+      setNotice({ message: error, ok: false })
+      return
+    }
+
+    setSyncState('ok')
+    setNotice({ message: 'Published to the shared store.', ok: true })
+  }, [syncEndpoint, syncToken, state])
+
+  /**
+   * Pulls the shared store and adopts it.
+   *
+   * This is how a second device picks up what the first one published.
+   */
+  const pull = useCallback(async () => {
+    const endpoint = syncEndpoint.trim()
+    if (!endpoint) {
+      setNotice({ message: 'Set a sync endpoint first.', ok: false })
+      return
+    }
+
+    setSyncState('syncing')
+    saveSyncEndpoint(endpoint)
+
+    const published = await fetchPublishedState(endpoint)
+    if (!published) {
+      setSyncState('error')
+      setNotice({ message: 'Could not read the shared store.', ok: false })
+      return
+    }
+
+    commit(published)
+    setSyncState('ok')
+    setNotice({
+      message: `Pulled ${published.playlists.length} playlists and ${published.channels.length} streams.`,
+      ok: true,
+    })
+  }, [syncEndpoint, commit])
+
+  /** Forgets the sync configuration. */
+  const forgetSync = useCallback(() => {
+    clearSyncConfig()
+    setSyncEndpoint('')
+    setSyncToken('')
+    setSyncState('idle')
+  }, [])
+
+  const activePlaylists = useMemo(
+    () => state.playlists.filter((playlist) => playlist.active),
+    [state.playlists],
+  )
+  const publishedChannels = useMemo(
+    () => state.channels.filter((channel) => channel.featured),
+    [state.channels],
+  )
+
+  /**
+   * Whether the shared store is configured.
+   *
+   * Derived from the endpoint and the token rather than read from storage, so
+   * it reflects what the admin has typed right now — and so the render does
+   * not hit storage on every pass.
+   */
+  const syncConfigured = syncEndpoint.trim().length > 0 && syncToken.trim().length > 0
+
+  return (
+    <div className="min-h-screen bg-ink-950">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-ink-950/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent shadow-glow">
+            <Radio className="h-4 w-4 text-white" />
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <h1 className="font-display text-lg leading-tight tracking-wide text-white">
+              TV.Pro Admin
+            </h1>
+            <p className="truncate text-[11px] text-slate-500">
+              {activePlaylists.length} live playlist{activePlaylists.length === 1 ? '' : 's'} ·{' '}
+              {publishedChannels.length} pinned stream
+              {publishedChannels.length === 1 ? '' : 's'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={exportJson}
+            data-testid="admin-export"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition-colors duration-200 hover:bg-white/10 hover:text-white"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="admin-import"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition-colors duration-200 hover:bg-white/10 hover:text-white"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Import
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            data-testid="admin-import-input"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) void importJson(file)
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => {
+              signOutAdmin()
+              onSignOut()
+            }}
+            data-testid="admin-logout"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs font-medium text-slate-300 transition-colors duration-200 hover:border-rose-500/40 hover:text-rose-300"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Logout
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6">
+        <AdminStatsCards
+          activePlaylistCount={activePlaylists.length}
+          totalPlaylistCount={state.playlists.length}
+          channelCount={publishedChannels.length}
+          totalChannelCount={state.channels.length}
+          proxyBase={proxyBase}
+        />
+
+        {/* Cloud sync */}
+        <section className="rounded-2xl border border-white/10 bg-ink-900/40 p-4 sm:p-5">
+          <header className="mb-3 flex items-center gap-2">
+            {syncConfigured ? (
+              <Cloud className="h-4 w-4 text-accent" />
+            ) : (
+              <CloudOff className="h-4 w-4 text-slate-500" />
+            )}
+            <h2 className="font-display text-lg tracking-wide text-white">Shared store</h2>
+            <span className="text-[11px] text-slate-600">
+              {syncConfigured ? 'configured' : 'local only'}
+            </span>
+          </header>
+
+          <p className="mb-3 text-xs text-slate-500">
+            Optional. Point this at the Cloudflare worker&apos;s KV store and the curated lists
+            reach every visitor of the player, on any device. The token stays in this tab.
+          </p>
+
+          <div className="grid gap-3 lg:grid-cols-[1.4fr_1fr_auto_auto_auto]">
+            <label className="block">
+              <span className="block text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                Worker endpoint
+              </span>
+              <input
+                type="url"
+                value={syncEndpoint}
+                onChange={(event) => setSyncEndpoint(event.target.value)}
+                placeholder="https://play.dipraj-mitra123.workers.dev"
+                data-testid="admin-sync-endpoint"
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-slate-600 transition-colors duration-200 focus:border-accent/60 focus:outline-none"
+              />
+            </label>
+
+            <label className="block">
+              <span className="block text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                Admin token
+              </span>
+              <input
+                type="password"
+                value={syncToken}
+                onChange={(event) => setSyncToken(event.target.value)}
+                placeholder="••••••••"
+                data-testid="admin-sync-token"
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-slate-600 transition-colors duration-200 focus:border-accent/60 focus:outline-none"
+              />
+            </label>
+
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={() => void publish()}
+                disabled={syncState === 'syncing'}
+                data-testid="admin-sync-publish"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-white shadow-glow transition-all duration-200 hover:bg-accent-hover active:scale-95 disabled:opacity-50 lg:w-auto"
+              >
+                {syncState === 'syncing' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Cloud className="h-4 w-4" />
+                )}
+                Publish
+              </button>
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={() => void pull()}
+                disabled={syncState === 'syncing'}
+                data-testid="admin-sync-pull"
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-white/5 px-4 text-sm font-semibold text-slate-200 transition-colors duration-200 hover:bg-white/10 hover:text-white disabled:opacity-50 lg:w-auto"
+              >
+                Pull
+              </button>
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={forgetSync}
+                className="inline-flex h-10 w-full items-center justify-center rounded-lg px-3 text-xs font-medium text-slate-500 transition-colors duration-200 hover:text-slate-300 lg:w-auto"
+              >
+                Forget
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Tabs */}
+        <div role="tablist" aria-label="Admin sections" className="flex gap-1.5">
+          {TABS.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === entry.id}
+              onClick={() => setTab(entry.id)}
+              data-testid={`admin-tab-${entry.id}`}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors duration-200 ${
+                tab === entry.id
+                  ? 'bg-accent/15 text-white ring-1 ring-inset ring-accent/40'
+                  : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              {entry.icon}
+              {entry.label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'playlists' ? (
+          <AdminPlaylistManager
+            playlists={state.playlists}
+            onAdd={addPlaylist}
+            onUpdate={editPlaylist}
+            onRemove={deletePlaylist}
+            onMove={shiftPlaylist}
+            onPreview={previewPlaylist}
+          />
+        ) : (
+          <AdminChannelManager
+            channels={state.channels}
+            onAdd={addChannel}
+            onUpdate={editChannel}
+            onRemove={deleteChannel}
+            onMove={shiftChannel}
+            onTest={setTesting}
+          />
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            data-testid="admin-notice"
+            className={`fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-lg border px-4 py-2.5 text-xs shadow-xl ${
+              notice.ok
+                ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-100'
+                : 'border-rose-500/30 bg-rose-500/15 text-rose-100'
+            }`}
+          >
+            {notice.ok ? (
+              <Check className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            )}
+            {notice.message}
+          </div>
+        )}
+      </main>
+
+      <StreamPreviewModal
+        url={testing?.url ?? ''}
+        title={testing?.title ?? ''}
+        onClose={() => setTesting(null)}
+      />
+
+      {/* The group the pinned streams are filed under, referenced by the player. */}
+      <span className="sr-only" data-testid="admin-featured-group">
+        {FEATURED_GROUP}
+      </span>
+    </div>
+  )
+}
+
+export default AdminDashboard

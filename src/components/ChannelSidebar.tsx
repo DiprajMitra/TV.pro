@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Activity, EyeOff, ListFilter, Loader2, Search, Star, X } from 'lucide-react'
 import type { Channel, ChannelStatus } from '../types'
+import { FEATURED_GROUP } from '../types/admin'
 import ChannelListItem from './ChannelListItem'
 
 interface ChannelSidebarProps {
@@ -58,7 +59,15 @@ export function ChannelSidebar({
       if (!group) continue
       map.set(group, (map.get(group) ?? 0) + 1)
     }
-    return [...map.entries()].sort((a, b) => b[1] - a[1])
+
+    // The featured group is pinned to the top of the filter list, whatever
+    // its size — it holds the curated live matches, and those are what the
+    // viewer came for.
+    return [...map.entries()].sort((a, b) => {
+      if (a[0] === FEATURED_GROUP) return -1
+      if (b[0] === FEATURED_GROUP) return 1
+      return b[1] - a[1]
+    })
   }, [channels])
 
   const hasFilters = searchQuery.trim() !== '' || activeGroup !== 'All'

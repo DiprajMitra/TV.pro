@@ -44,6 +44,8 @@ export interface ProbeOptions {
   timeoutMs?: number
   /** Cancels the probe (and, via the runner, every sibling probe). */
   signal?: AbortSignal
+  /** The proxy base the probe is routed through. Defaults to the active one. */
+  proxyBase?: string
 }
 
 /** Progress counters for a batch run. */
@@ -157,11 +159,12 @@ function classify(status: number): 'online' | 'offline' | 'retry' {
  * used instead — that fallback pulls at most 1KB.
  *
  * @param url     The stream URL. It is always routed through the CORS proxy.
- * @param options Timeout and cancellation controls.
+ * @param options Timeout and cancellation controls. `proxyBase` selects which
+ *                configured proxy the probe is sent through.
  */
 export async function probeStream(url: string, options: ProbeOptions = {}): Promise<ProbeResult> {
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS
-  const probeUrl = getProxiedUrl(url, true)
+  const probeUrl = getProxiedUrl(url, true, options.proxyBase)
 
   if (!probeUrl) {
     return { status: 'offline', httpStatus: 0, method: 'HEAD', reason: 'No URL' }

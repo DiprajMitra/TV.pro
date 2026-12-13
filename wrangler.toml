@@ -1,3 +1,20 @@
 name = "tv-pro-cors-proxy"
 main = "worker.js"
 compatibility_date = "2024-11-06"
+
+# The shared store behind the admin dashboard.
+#
+# The dataset lives under the `admin:state` key of this namespace. Reading it
+# needs no token — the player fetches it for every visitor. Writing it needs
+# the `ADMIN_TOKEN` secret:
+#
+#   wrangler secret put ADMIN_TOKEN
+#
+# The KV namespace id below is a placeholder — create the namespace first and
+# paste its id in:
+#
+#   wrangler kv namespace create ADMIN_KV
+#
+[[kv_namespaces]]
+binding = "ADMIN_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

@@ -5,6 +5,7 @@ import {
   Globe,
   Keyboard,
   ListVideo,
+  Loader2,
   Menu,
   PictureInPicture2,
   RefreshCw,
@@ -62,6 +63,8 @@ import {
 import { useStreamStatus } from './hooks/useStreamStatus'
 import { useEpg } from './hooks/useEpg'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { useAdminContent, useAdminPlaylistChannels } from './hooks/useAdminContent'
+import { loadSyncEndpoint } from './utils/adminStorage'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
 
 export default function App() {
@@ -71,7 +74,7 @@ export default function App() {
    * Kept apart from the curated channels the admin publishes, so the two can
    * be merged in one place and the featured ones can be pinned on top.
    */
-  const [channels, setChannels] = useState<Channel[]>([])
+  const [userChannels, setUserChannels] = useState<Channel[]>([])
   const [playlistMeta, setPlaylistMeta] = useState<Omit<ParsedPlaylist, 'channels'>>({
     totalEntries: 0,
     warnings: [],
@@ -128,6 +131,58 @@ export default function App() {
   const [playerOutOfView, setPlayerOutOfView] = useState(false)
   const [pipActive, setPiPActive] = useState(false)
 
+  /**
+   * Which view the main stage is showing.
+   *
+   * `channels` is the ordinary channel list; `sports` is the Sports Hub.
+   */
+  const [view, setView] = useState<'channels' | 'sports'>('channels')
+
+  /**
+   * The shared-store endpoint the curated content is read from.
+   *
+   * Read once: it is a build-time value or a stored setting, and neither
+   * changes while the player is open.
+   */
+  const syncEndpoint = useMemo(() => loadSyncEndpoint(), [])
+
+  /**
+   * The curated content published through the admin dashboard.
+   *
+   * It is read-only here: the dashboard owns it, and the player only consumes
+   * it. The featured streams and the curated playlists are merged into the
+   * channel list below.
+   */
+  const adminContent = useAdminContent(syncEndpoint)
+  const adminPlaylistChannels = useAdminPlaylistChannels(adminContent.playlists)
+
+  /**
+   * Every channel the viewer can watch.
+   *
+   * The curated streams come first, then the channels from the admin's
+   * published playlists, then the viewer's own playlist. The featured streams
+   * are pinned to the top on purpose: a live match that is on right now is
+   * worth more than two thousand catalogue entries.
+   *
+   * The curated playlists' channels are namespaced by the admin, so they can
+   * never collide with the viewer's own — the ids come from the provider's
+   * `tvg-id`, and two providers routinely use the same one.
+   */
+  const channels = useMemo(() => {
+    const curated = adminPlaylistChannels.channels
+    const featured = adminContent.featured
+
+    // A channel that appears in both the curated and the viewer's own list is
+    // only shown once — the curated copy wins, because it is the one the
+    // admin curated.
+    const curatedIds = new Set([...featured, ...curated].map((channel) => channel.id))
+
+    return [
+      ...featured,
+      ...curated,
+      ...userChannels.filter((channel) => !curatedIds.has(channel.id)),
+    ]
+  }, [adminContent.featured, adminPlaylistChannels.channels, userChannels])
 
   /** The player's imperative handle, used by the keyboard shortcuts. */
   const playerRef = useRef<VideoPlayerHandle>(null)
@@ -343,7 +398,7 @@ export default function App() {
         return original ? { ...channel, url: original } : channel
       })
 
-      setChannels(channels)
+      setUserChannels(channels)
       setPlaylistMeta({ totalEntries: parsed.totalEntries, warnings: parsed.warnings })
       setPlaylistError(null)
       setSearchQuery('')
@@ -809,6 +864,28 @@ export default function App() {
         <div className="flex-1" />
 
         {/* The two views of the main stage. */}
+        <div
+          role="tablist"
+          aria-label="Player views"
+          className="mr-1 hidden items-center gap-1 rounded-lg bg-white/5 p-0.5 sm:flex"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'channels'}
+            onClick={() => setView('channels')}
+            data-testid="nav-channels"
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-200 ${
+              view === 'channels'
+                ? 'bg-white/10 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ListVideo className="h-3.5 w-3.5" />
+            Channels
+          </button>
+        </div>
+
         {channels.length > 0 && (
           <span className="hidden text-xs text-slate-500 sm:inline">
             {channels.length} channels
@@ -817,6 +894,15 @@ export default function App() {
                 ({playlistMeta.warnings.length} warning{playlistMeta.warnings.length > 1 ? 's' : ''})
               </span>
             )}
+          </span>
+        )}
+
+        {/* The curated content is fetched from the shared store, so the
+            channel count settles a moment after the page does. */}
+        {adminContent.isLoading && (
+          <span className="hidden items-center gap-1.5 text-xs text-slate-500 sm:inline-flex">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Loading published channels
           </span>
         )}
 
@@ -1068,6 +1154,20 @@ export default function App() {
                   error={epg.error}
                   hidden={miniActive}
                 />
+              )}
+
+              {/* A curated playlist that could not be fetched is reported
+                  here: silently dropping it would leave the viewer wondering
+                  where the published channels went. */}
+              {adminPlaylistChannels.error && (
+                <p
+                  role="status"
+                  data-testid="admin-content-error"
+                  className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200"
+                >
+                  <RefreshCw className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>Some published channels could not be loaded — {adminPlaylistChannels.error}</span>
+                </p>
               )}
 
               {/* Theater mode hides the channel header, so the way out lives

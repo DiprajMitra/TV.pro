@@ -71,9 +71,12 @@ export function useStreamStatus() {
    *
    * Any previously stored status is reset so a stale verdict from an earlier
    * playlist is never shown.
+   *
+   * @param targets   The channels to probe.
+   * @param proxyBase The proxy the probes are routed through.
    */
   const check = useCallback(
-    (targets: Array<{ id: string; url: string }>) => {
+    (targets: Array<{ id: string; url: string }>, proxyBase?: string) => {
       if (targets.length === 0) return
 
       // Cancel a run that is still in flight.
@@ -105,7 +108,7 @@ export function useStreamStatus() {
             if (controllerRef.current === controller) controllerRef.current = null
           },
         },
-        { timeoutMs: PROBE_TIMEOUT_MS, signal: controller.signal },
+        { timeoutMs: PROBE_TIMEOUT_MS, signal: controller.signal, proxyBase },
       )
     },
     [flush, startFlushTimer, stopFlushTimer],

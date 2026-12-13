@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "verify": "npm run build && node scripts/verify.mjs",
+    "verify:admin": "VITE_ADMIN_PASSWORD=verify-secret npm run build && node scripts/verify-admin.mjs",
     "verify:spa": "npm run build && node scripts/verify-spa-redirects.mjs",
     "verify:latency": "node scripts/verify-live-latency.mjs",
     "live:serve": "node scripts/live-server.mjs"

@@ -28,6 +28,13 @@ interface VideoPlayerProps {
   onError?: (error: PlaybackError) => void
   /** The proxy mode selected in the app, if the parent manages it. */
   proxyMode?: ProxyMode
+  /**
+   * The base URL of the proxy endpoint to route through.
+   *
+   * Which endpoint this is depends on the user's selection in the settings
+   * modal, or the per-playlist override when one is set.
+   */
+  proxyBase?: string
   /** Notified when the player changes its proxy mode. */
   onProxyModeChange?: (mode: ProxyMode) => void
   /** Notified when the stream turns out to be live (or stops being live). */
@@ -102,11 +109,16 @@ function describeHlsError(data: ErrorData): PlaybackError {
 /**
  * Detects the classic "loaded an http:// stream on an https:// page" problem,
  * which browsers block silently — hls.js reports it as a manifest load failure.
+ *
+ * The check runs against the *original* stream URL, not the URL that is
+ * actually fetched. A proxied request points at the proxy, which may be
+ * served over http:// (a local proxy, typically) even when the stream itself
+ * is perfectly safe.
  */
-function detectMixedContent(url: string): PlaybackError | null {
+function detectMixedContent(originalUrl: string): PlaybackError | null {
   if (typeof window === 'undefined') return null
   if (window.location.protocol !== 'https:') return null
-  if (!url.startsWith('http://')) return null
+  if (!originalUrl.startsWith('http://')) return null
 
   return {
     kind: 'mixed-content',
@@ -148,6 +160,7 @@ export function VideoPlayer(
     channel,
     onError,
     proxyMode,
+    proxyBase,
     onProxyModeChange,
     onLiveChange,
     onPiPChange,
@@ -224,7 +237,9 @@ export function VideoPlayer(
       setIsBuffering(true)
       setIsPlaying(false)
 
-      const mixedContent = detectMixedContent(sourceUrl)
+      // The mixed-content check runs against the original stream URL, not
+      // the proxied one — a proxy served over http:// is not the problem.
+      const mixedContent = detectMixedContent(url)
       if (mixedContent) {
         setError(mixedContent)
         setIsBuffering(false)
@@ -350,7 +365,7 @@ export function VideoPlayer(
                   hls.destroy()
                   hlsRef.current = null
                   setIsBuffering(true)
-                  attachStream(getProxiedUrl(url, true), 'proxy')
+                  attachStream(getProxiedUrl(url, true, proxyBase), 'proxy')
                   return
                 }
 
@@ -395,7 +410,7 @@ export function VideoPlayer(
         cancelled = true
       }
     },
-    [url, onError, escalate, settle, effectiveMode],
+    [url, onError, escalate, settle, effectiveMode, proxyBase],
   )
 
   useEffect(() => {
@@ -404,7 +419,7 @@ export function VideoPlayer(
     // Decide the route for this attempt. In auto mode we always try direct
     // first — escalation happens later, only if direct playback fails.
     const route = startRoute(effectiveMode)
-    const sourceUrl = route === 'proxy' ? getProxiedUrl(url, true) : url
+    const sourceUrl = route === 'proxy' ? getProxiedUrl(url, true, proxyBase) : url
 
     attachStream(sourceUrl, route)
 
@@ -421,7 +436,7 @@ export function VideoPlayer(
     }
     // `effectiveMode` is what actually changes when the user switches mode;
     // `reloadToken` forces a fresh attempt after a manual retry.
-  }, [url, effectiveMode, attachStream, reloadToken, startRoute])
+  }, [url, effectiveMode, proxyBase, attachStream, reloadToken, startRoute])
 
   // Reflect the element's own media events into React state.
   useEffect(() => {
@@ -466,7 +481,7 @@ export function VideoPlayer(
         const nextRoute = escalate(currentRoute(), 'network', effectiveMode)
         if (nextRoute === 'proxy') {
           setIsBuffering(true)
-          attachStream(getProxiedUrl(url, true), 'proxy')
+          attachStream(getProxiedUrl(url, true, proxyBase), 'proxy')
           return
         }
       }
@@ -494,7 +509,7 @@ export function VideoPlayer(
       video.removeEventListener('volumechange', onVolumeChange)
       video.removeEventListener('error', onMediaError)
     }
-  }, [onError, url, attachStream, escalate, currentRoute, settle, effectiveMode])
+  }, [onError, url, attachStream, escalate, currentRoute, settle, effectiveMode, proxyBase])
 
   // Fullscreen state can change from outside our buttons (Esc key, browser UI).
   useEffect(() => {
