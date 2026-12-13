@@ -37,8 +37,12 @@ import type {
 } from './types'
 import type { FeaturedMatchLink } from './types/sports'
 import { PROXY_MODE_LABELS } from './types'
-import { parseM3U } from './utils/m3uParser'
-import { getProxiedUrl, setKnownProxyBases, unwrapProxiedUrl } from './utils/proxy'
+import { looksLikePlaylist, parseM3U } from './utils/m3uParser'
+import {
+  fetchPlaylistText,
+  setKnownProxyBases,
+  unwrapProxiedUrl,
+} from './utils/proxy'
 import {
   loadActivePlaylistId,
   loadActiveProxyId,
@@ -470,10 +474,9 @@ export default function App() {
       setIsLoading(true)
       setPlaylistError(null)
 
-      // The playlist itself is fetched directly in auto mode: the player
-      // escalates per-stream, and a direct fetch failing means the provider
-      // blocked us entirely — the user needs to force the proxy themselves.
-      const viaProxy = proxyMode === 'proxy'
+      // Whether the fetch ended up going through the proxy. Declared out here
+      // so the error message can tell the two failures apart.
+      let viaProxy = proxyMode === 'proxy'
 
       // A playlist pinned to an endpoint uses it for both the playlist fetch
       // and its streams; otherwise the global selection applies.
@@ -488,17 +491,15 @@ export default function App() {
       const proxyBase = endpoint?.url ?? activeProxyBase
 
       try {
-        const response = await fetch(getProxiedUrl(url, viaProxy, proxyBase), {
-          mode: 'cors',
-        })
+        // The URL's extension is never consulted: playlists are routinely
+        // served as `.txt` or from an extensionless path. The body is read as
+        // text and judged by its content. In `auto` mode a failed direct
+        // request is retried through the proxy, since a CORS block is the
+        // common reason a direct fetch fails.
+        const { text, viaProxy: routedViaProxy } = await fetchPlaylistText(url, proxyMode, proxyBase)
+        viaProxy = routedViaProxy
 
-        if (!response.ok) {
-          throw new Error(`Server responded with ${response.status} ${response.statusText}`)
-        }
-
-        const text = await response.text()
-
-        if (!text.includes('#EXT')) {
+        if (!looksLikePlaylist(text)) {
           throw new Error('That URL did not return an M3U playlist.')
         }
 

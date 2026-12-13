@@ -36,7 +36,8 @@ import {
   updateAdminChannel,
   updateAdminPlaylist,
 } from '../../utils/adminStorage'
-import { parseM3U } from '../../utils/m3uParser'
+import { looksLikePlaylist, parseM3U } from '../../utils/m3uParser'
+import { fetchPlaylistText } from '../../utils/proxy'
 import { fetchScores } from '../../utils/sportsApi'
 import { SPORTS_LEAGUES } from '../../types/sports'
 import { sportsConfigOf } from '../../utils/sportsStorage'
@@ -193,18 +194,19 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
   /**
    * Fetches a playlist and counts its channels.
    *
-   * The fetch is direct: the admin wants to know whether the playlist itself
-   * is reachable, and a proxy in the middle would hide a broken provider.
+   * The extension is never consulted — playlists are routinely served as
+   * `.txt` or from an extensionless path — so the body is read as text and
+   * judged by its content.
+   *
+   * A failed direct request is retried through the proxy: most providers
+   * simply do not send CORS headers, and reporting "unreachable" for a
+   * playlist the app can in fact load would be misleading.
    */
   const previewPlaylist = useCallback(async (url: string) => {
     try {
-      const response = await fetch(url, { mode: 'cors', cache: 'no-store' })
-      if (!response.ok) {
-        return { error: `The server responded with ${response.status} ${response.statusText}.` }
-      }
+      const { text } = await fetchPlaylistText(url, 'auto')
 
-      const text = await response.text()
-      if (!text.includes('#EXT')) {
+      if (!looksLikePlaylist(text)) {
         return { error: 'That URL did not return an M3U playlist.' }
       }
 
