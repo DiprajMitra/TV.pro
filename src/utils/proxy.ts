@@ -11,8 +11,14 @@
  * hardcoded one.
  */
 
-/** Base URL of the deployed Cloudflare Worker. */
-export const PROXY_BASE = 'https://play.dipraj-mitra123.workers.dev/'
+/**
+ * Base URL of the deployed Cloudflare Worker.
+ *
+ * This is the worker that serves both the CORS proxy and the admin
+ * dashboard's shared store, so the two halves of the app always talk to
+ * the same deployment.
+ */
+export const PROXY_BASE = 'https://tv-pro.dipraj-mitra123.workers.dev/'
 
 /**
  * The proxy bases the app knows about.

@@ -34,7 +34,7 @@ const CHROMIUM_PATH =
   '/home/artim/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'
 
 /** The CORS proxy the verification browser is allowed to reach. */
-const PROXY_BASE = 'https://play.dipraj-mitra123.workers.dev'
+const PROXY_BASE = 'https://tv-pro.dipraj-mitra123.workers.dev'
 
 /** The public feed the app reads. */
 const FEED_URL = 'https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard'
@@ -188,7 +188,7 @@ async function main() {
     // or through the proxy that forwards to it. A request to anything else
     // would mean the app had been pointed at a stub.
     const askedEspn = feedRequests.some(
-      (url) => url.includes('site.api.espn.com') || url.includes('play.dipraj-mitra123.workers.dev'),
+      (url) => url.includes('site.api.espn.com') || url.includes('tv-pro.dipraj-mitra123.workers.dev'),
     )
     check('the app asked ESPN for its data', askedEspn, feedRequests[0] ?? '')
 
@@ -197,7 +197,7 @@ async function main() {
     // network this browser is in, so the assertion is that the two routes are
     // mutually exclusive and the response that came back was a success.
     const direct = feedRequests.filter((url) => url.includes('site.api.espn.com'))
-    const proxied = feedRequests.filter((url) => url.includes('play.dipraj-mitra123.workers.dev'))
+    const proxied = feedRequests.filter((url) => url.includes('tv-pro.dipraj-mitra123.workers.dev'))
 
     if (direct.length > 0 && proxied.length === 0) {
       const failed = feedResponses.filter((response) => response.status >= 400)

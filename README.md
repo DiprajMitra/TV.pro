@@ -190,7 +190,7 @@ channels and the featured match links, described under
 | --- | --- |
 | **Active playlists** | How many curated playlists are published, and how many are hidden |
 | **Custom channels** | How many pinned streams there are, and how many are unpinned |
-| **Proxy health** | Whether `play.dipraj-mitra123.workers.dev` is reachable, and how long it took |
+| **Proxy health** | Whether `tv-pro.dipraj-mitra123.workers.dev` is reachable, and how long it took |
 | **Player** | An **Open live player** button, which opens `/` in a new tab |
 
 #### Export and import
@@ -582,7 +582,7 @@ bar):
 
 | Endpoint       | URL                                          | Notes                        |
 | -------------- | -------------------------------------------- | ---------------------------- |
-| **Cloud Proxy** | `https://play.dipraj-mitra123.workers.dev`   | The deployed Worker.         |
+| **Cloud Proxy** | `https://tv-pro.dipraj-mitra123.workers.dev`   | The deployed Worker.         |
 | **Local Proxy** | `http://localhost:8080/proxy`                 | A Node.js proxy on this machine. |
 
 Each endpoint needs only a name and a base URL — the target is appended as a

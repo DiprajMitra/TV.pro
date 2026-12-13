@@ -187,7 +187,7 @@ export interface ProxyEndpoint {
    * The proxy base URL.
    *
    * The target is appended as a `?url=` query parameter, so the base should
-   * be the proxy's root (e.g. `https://play.dipraj-mitra123.workers.dev`).
+   * be the proxy's root (e.g. `https://tv-pro.dipraj-mitra123.workers.dev`).
    */
   url: string
   /** Short note shown under the endpoint in the settings list. */

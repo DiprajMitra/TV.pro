@@ -484,7 +484,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
                 type="url"
                 value={syncEndpoint}
                 onChange={(event) => setSyncEndpoint(event.target.value)}
-                placeholder="https://play.dipraj-mitra123.workers.dev"
+                placeholder="https://tv-pro.dipraj-mitra123.workers.dev"
                 data-testid="admin-sync-endpoint"
                 className="mt-1.5 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-slate-600 transition-colors duration-200 focus:border-accent/60 focus:outline-none"
               />

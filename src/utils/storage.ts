@@ -295,8 +295,8 @@ export const DEFAULT_PROXY_ENDPOINTS: ProxyEndpoint[] = [
   {
     id: 'cloud',
     label: 'Cloud Proxy',
-    url: 'https://play.dipraj-mitra123.workers.dev',
-    description: 'Deployed Cloudflare Worker — works from anywhere.',
+    url: 'https://tv-pro.dipraj-mitra123.workers.dev',
+    description: 'Deployed Cloudflare Worker — proxy and shared store.',
   },
   {
     id: 'local',
