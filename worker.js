@@ -182,14 +182,25 @@ export default {
 
     const targetUrl = url.searchParams.get("url");
     if (!targetUrl) {
-      return new Response("Missing ?url= parameter", { status: 400 });
+      // The CORS headers matter here: the admin dashboard's health probe
+      // asks for exactly this URL to check that the worker is alive, and a
+      // response without `Access-Control-Allow-Origin` is blocked by the
+      // browser before the dashboard can read the status — so the probe
+      // would report the worker as offline when it is running fine.
+      return new Response("Missing ?url= parameter", {
+        status: 400,
+        headers: corsHeaders({ "Content-Type": "text/plain" }),
+      });
     }
 
     let parsedTarget;
     try {
       parsedTarget = new URL(targetUrl);
     } catch {
-      return new Response("Invalid target URL", { status: 400 });
+      return new Response("Invalid target URL", {
+        status: 400,
+        headers: corsHeaders({ "Content-Type": "text/plain" }),
+      });
     }
 
     // Forward request with standard media headers

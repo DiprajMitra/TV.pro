@@ -205,6 +205,21 @@ async function main() {
 
   response = await worker.fetch(new Request(`${base}/`), env)
   check('a request without a url is refused', response.status === 400, String(response.status))
+  // The admin dashboard's health probe asks for exactly this URL, so the
+  // refusal has to be readable cross-origin — a response without the CORS
+  // header is blocked by the browser before the dashboard can read the
+  // status, and the card would report a working worker as offline.
+  check(
+    'the refusal carries the CORS header',
+    response.headers.get('access-control-allow-origin') === '*',
+  )
+
+  response = await worker.fetch(new Request(`${base}/?url=not-a-url`), env)
+  check('an unparseable url is refused', response.status === 400, String(response.status))
+  check(
+    'the unparseable-url refusal carries the CORS header',
+    response.headers.get('access-control-allow-origin') === '*',
+  )
 
   response = await worker.fetch(
     new Request(`${base}/?url=${encodeURIComponent(`${upstreamBase}/plain.txt`)}`),
