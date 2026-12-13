@@ -71,6 +71,7 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 ├── scripts/
 │   ├── live-server.mjs           # Synthetic live HLS server (verification)
 │   ├── verify-live-latency.mjs   # Live-edge math, checked in plain Node
+│   ├── verify-m3u-parser.mjs     # M3U parser, checked in plain Node
 │   ├── verify-xmltv.mjs          # XMLTV parser, checked in plain Node
 │   ├── verify.mjs                # End-to-end checks in headless Chromium
 │   ├── verify-epg.mjs            # Playlist manager + XMLTV guide checks
@@ -78,7 +79,9 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── verify-live-feed.mjs      # The real public score feed, end to end
 │   ├── verify-spa-redirects.mjs  # SPA routing rules and the deep links
 │   ├── verify-sports.mjs         # Sports Hub + admin sports config checks
+│   ├── verify-streams.mjs        # Playlist fetching + playback, end to end
 │   ├── verify-worker.mjs         # Cloudflare Worker, checked in plain Node
+│   ├── verify-worker-manifest.mjs # The worker's manifest handling
 │   └── verify-proxy.mjs          # Proxy endpoint checks in headless Chromium
 ├── src/
 │   ├── components/
@@ -124,7 +127,7 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   │   ├── epgSource.ts          # Guide fetching + gzip detection
 │   │   ├── liveLatency.ts        # Live-edge threshold and label math
 │   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
-│   │   ├── proxy.ts              # getProxiedUrl / isProxiedUrl helpers
+│   │   ├── proxy.ts              # Proxy URL building, unwrapping, playlist fetch
 │   │   ├── sportsApi.ts          # ESPN scoreboard fetch + match normalisation
 │   │   ├── sportsFormat.ts       # Countdown, kickoff and score formatting
 │   │   ├── sportsStorage.ts      # The sports data layer (pure, Node-importable)
@@ -320,7 +323,13 @@ The **Playlists** button opens a two-tab dialog: **Load** adds a playlist,
 **Manage** holds the ones already saved.
 
 **Load**
-- Remote `.m3u` / `.m3u8` URL, or a local file via the file picker.
+- Remote URL, or a local file via the file picker.
+- The URL's extension is **never** consulted. A `.m3u`, a `.m3u8`, a `.txt`
+  (a GitHub Gist raw link), an extensionless path, or a URL that returns the
+  playlist text under any content type all work — the body is fetched as
+  plain text and parsed whenever it contains `#EXTM3U` or `#EXTINF` lines.
+  A response that is neither is reported as *"That URL did not return an M3U
+  playlist"*, not as a crash.
 - An optional **Name** field, so a playlist can be saved as "Football" rather
   than as a hostname. It is cleared after a successful load, and the name of an
   already-saved playlist is never silently replaced by its hostname.
@@ -383,10 +392,23 @@ When the guide has a hole where a programme should be, the panel says
 - Handles `#EXTM3U`, `#EXTINF`, `#EXTGRP` and ignores unknown directives.
 - Extracts `name`, `url`, `tvg-logo`, `group-title`, `tvg-id`, plus any other
   `tvg-*` attributes verbatim.
+- **Every attribute except the name is optional.** `#EXTINF:-1 group-title="Sports",Channel Name`
+  parses exactly like a fully-decorated line — a missing `tvg-id` or
+  `tvg-logo` leaves the field empty rather than dropping the channel.
+- **Names are kept as they are.** A Chinese or Bangla name survives intact,
+  because nothing in the parser transliterates it.
+- Blank lines between entries are ignored, and a `#EXTINF` with no URL behind
+  it is reported as a warning rather than throwing.
 - Resolves relative stream and logo URLs against the playlist URL.
 - Quoted attribute values containing commas are parsed correctly.
 - Duplicate `tvg-id` values are disambiguated; entries missing metadata fall back
-  to a slugged id.
+  to a slugged id, and a name with no Latin characters — which cannot be
+  slugged — falls back to a short hash of the name rather than to the raw
+  stream URL. The URL is unreadable and changes between providers; the hash
+  is stable across parses.
+- `looksLikePlaylist(text)` is the single sniff used by every loading path.
+  It looks for `#EXTM3U` or `#EXTINF`, not the loose `#EXT` prefix, which
+  also matches `#EXTVLCOPT` and would accept a file with no channels in it.
 - Malformed entries are skipped and reported through `warnings` rather than
   throwing.
 
@@ -439,20 +461,36 @@ constantly, so a cached verdict from hours ago would be misleading — the dots
 reset on reload, and on a new playlist or a proxy-mode change.
 
 ### Video player
-- hls.js for `.m3u8`, with native `<video>` playback as the fallback (MP4/WebM
-  sources, and Safari/iOS which have a reliable native HLS pipeline).
+- **Any URL is a candidate.** The `.m3u8` extension is not a gate. hls.js is
+  handed every stream URL and sniffs the body, because the extension is
+  unreliable in the wild — PHP redirect and token scripts
+  (`http://example.com/live.php?token=…`), extensionless HLS manifests
+  (`http://77.90.60.172:55555/2/`) and manifests served as `text/html` are all
+  common.
+- Native `<video>` playback is the fallback, used on Safari/iOS (which have a
+  reliable native HLS pipeline) and when hls.js reports that the source is not
+  a manifest. It also plays MP4 and WebM sources directly.
+- **Mixed content is routed, not refused.** A plain `http://` stream on an
+  `https://` page is blocked by the browser outright — it is not a fallback
+  case, the request never leaves the page — so it is sent through the proxy
+  whatever the proxy mode says, including Auto. Every other URL follows the
+  mode unchanged.
 - Controls: play/pause, mute, volume slider, quality selector, picture-in-picture
   and fullscreen. The bar auto-hides during playback.
 - Quality menu lists the levels the manifest actually advertises.
 - Buffering spinner while the stream loads.
 - Distinct error states with a **Retry** button: network failure, manifest
-  unavailable, unsupported format, decode error, and a mixed-content warning when
-  an `http://` stream is loaded on an `https://` page.
+  unavailable, unsupported format, and decode error.
 - One automatic recovery attempt is made for network and media errors before the
   error is surfaced.
 - **Smart proxy fallback** — a fatal network error on the direct URL
   automatically retries the stream through the Cloudflare Worker, with no user
   action needed. See [Playback modes](#playback-modes).
+
+A bare MPEG-TS stream — `http://host:port/2/` with no manifest in front of it
+— is not playable in a browser, and no proxy can make it so. What *is*
+playable is the usual shape: an HLS manifest that points at `.ts` segments.
+hls.js loads that without trouble, whatever the manifest's own URL looks like.
 
 ### Keyboard shortcuts
 
@@ -564,6 +602,21 @@ that re-adds those headers and rewrites the relative URLs inside `.m3u8`
 playlists so segments are fetched through the proxy too. The same worker also
 serves the admin dashboard's shared store.
 
+**It follows redirects.** A provider that answers with a `302` to a CDN is
+followed to the end, so the manifest is read from where it actually lives.
+
+**It recognises a manifest by its bytes.** The content type and the URL
+extension both lie often enough — a PHP script returning a manifest as
+`text/html`, a manifest served from `/live/2/` — that the first bytes of the
+body are the ground truth. The worker reads 64 bytes of a *clone* of the
+response and looks for `#EXTM3U`; the original body streams through untouched,
+so a large video segment costs no extra memory.
+
+**It rewrites segments against the final URL.** A manifest reached through a
+redirect has relative segments relative to *where it ends up*, not to where it
+was asked for. Resolving them against the requested URL sends every segment to
+the wrong host.
+
 Deploy it:
 
 ```bash
@@ -613,9 +666,18 @@ proxy dropdown on the playlist's row in the manager's **Manage** tab.
   channel is never pinned to whichever endpoint happened to be active when it
   was loaded — switching the endpoint re-routes it.
 
-In `Auto` mode the playlist itself is fetched directly and only individual
-streams escalate to the proxy on failure. In `Force Proxy` mode the playlist is
-fetched through the proxy as well.
+In `Auto` mode the playlist is fetched **directly first** and retried through
+the proxy if the direct request fails. The direct attempt is tried even in
+Auto so a provider that *does* send CORS headers is never proxied needlessly;
+the retry is what covers the provider that does not. In `Force Proxy` mode the
+playlist is fetched through the proxy straight away. The same rule applies to
+every entry point — the player dialog, the admin dashboard and the admin
+playlist manager.
+
+**Mixed content overrides the mode.** An `http://` stream on an `https://` page
+is routed through the proxy whatever the mode says, because the browser blocks
+it outright. That is a hard block rather than a failure the app could retry
+around, so there is no mode setting that could make it work directly.
 
 Everything is persisted in `localStorage`, under `tvpro.proxyEndpoints.v1` and
 `tvpro.activeProxyId.v1`.
@@ -628,18 +690,37 @@ rather than silently hanging — turn on the CORS proxy in that case. Demo
 channels are public HLS test streams from Mux and are not real television
 channels.
 
+**The extension tells you nothing.** A real playlist is as likely to arrive as
+`.txt` — a GitHub Gist raw link is the common case — or with no extension at
+all, and a real stream is as likely to be a PHP redirect script or a bare
+`IP:port` path as an `.m3u8`. Nothing in the app asks what a URL ends in; it
+looks at the body.
+
+**The content type tells you little either.** Providers serve manifests as
+`text/html`, as `application/octet-stream`, and from paths with no extension
+at all. The `#EXTM3U` header on the first bytes is the only reliable signal,
+and that is what both the player and the worker look for.
+
+**A playlist's attributes are often missing.** `tvg-id` and `tvg-logo` are
+optional in practice, and a channel name may be in any script. Neither is
+required for a channel to appear.
+
 ## Verification
 
 ```bash
-npm run verify          # build, then run the end-to-end checks
-npm run verify:proxy    # build, then run the proxy-endpoint checks
-npm run verify:epg      # build, then run the playlist-manager and guide checks
-npm run verify:admin    # build, then run the admin-dashboard checks
-npm run verify:sports   # build, then run the Sports Hub checks
-npm run verify:feed     # build, then run the checks against the real score feed
-npm run verify:worker   # just the Cloudflare Worker, in plain Node
-npm run verify:xmltv    # just the XMLTV parser, in plain Node
-npm run verify:latency  # just the live-edge math
+npm run verify              # build, then run the end-to-end checks
+npm run verify:proxy        # build, then run the proxy-endpoint checks
+npm run verify:epg          # build, then run the playlist-manager and guide checks
+npm run verify:admin        # build, then run the admin-dashboard checks
+npm run verify:sports       # build, then run the Sports Hub checks
+npm run verify:feed         # build, then run the checks against the real score feed
+npm run verify:spa          # build, then check the built site's routing rules
+npm run verify:streams      # build, then run the playlist and playback checks
+npm run verify:worker       # just the Cloudflare Worker, in plain Node
+npm run verify:worker-manifest  # just the worker's manifest handling
+npm run verify:m3u          # just the M3U parser, in plain Node
+npm run verify:xmltv        # just the XMLTV parser, in plain Node
+npm run verify:latency      # just the live-edge math
 ```
 
 `npm run verify` drives a headless Chromium through the whole app: the
@@ -700,6 +781,35 @@ are still rewritten through the proxy. The proxy branch matters as much as the
 store — it is what every playlist and every segment goes through, and a
 change to its headers breaks playback everywhere without a visible error in
 the app.
+
+`npm run verify:worker-manifest` drives the worker's manifest handling
+alone: that a `302` is followed and the manifest is read from where it lands,
+that relative segments are resolved against the **final** URL rather than the
+requested one, that a manifest served as `text/html` from a PHP-style path is
+recognised by its bytes, that an extensionless manifest is recognised, that a
+body behind a byte-order mark is recognised, and that a non-manifest body is
+passed through untouched with its content type intact.
+
+`npm run verify:m3u` checks the parser in plain Node — it imports nothing from
+the browser, so it is bundled with esbuild and exercised without one. It
+covers the sniff, a bare `#EXTINF` with no `tvg-id` and no `tvg-logo`, a name
+with a comma in it, a quoted comma inside an attribute, blank lines between
+entries, an orphan URL with no `#EXTINF` behind it, a dangling `#EXTINF` with
+no URL, and a non-Latin name — whose id must be stable across parses and must
+not be the raw stream URL.
+
+`npm run verify:streams` drives the app against playlists and streams that
+look nothing like the tidy ones. It checks that a `.txt` playlist and an
+extensionless one both load, that a Chinese and a Bangla channel name survive
+intact, that an HTML page is reported as *not a playlist*, that a stream whose
+URL ends in `.php` still reaches the player and has its segment requested, and
+that a playlist without CORS headers loads through the proxy.
+
+The mixed-content case needs a secure page, so that part of the suite serves
+the app over TLS with a self-signed certificate generated on demand, and points
+its channels at a plain-`http://` origin. The check asserts that the stream
+reaches the recording proxy in Auto mode — the browser would otherwise refuse
+the request outright.
 
 `npm run verify:xmltv` and `npm run verify:latency` check the pure logic in
 plain Node. `src/utils/xmltvParser.ts` and `src/utils/liveLatency.ts` import
