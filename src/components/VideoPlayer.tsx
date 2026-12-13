@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import type { Channel, PlaybackError, PlaybackRoute, ProxyMode, QualityLevel } from '../types'
 import { PROXY_MODE_LABELS } from '../types'
-import { getProxiedUrl } from '../utils/proxy'
+import { getProxiedUrl, needsProxyForMixedContent } from '../utils/proxy'
 import { usePlaybackFallback } from '../hooks/usePlaybackFallback'
 import LiveStatus from './LiveStatus'
 
@@ -107,28 +107,6 @@ function describeHlsError(data: ErrorData): PlaybackError {
 }
 
 /**
- * Detects the classic "loaded an http:// stream on an https:// page" problem,
- * which browsers block silently — hls.js reports it as a manifest load failure.
- *
- * The check runs against the *original* stream URL, not the URL that is
- * actually fetched. A proxied request points at the proxy, which may be
- * served over http:// (a local proxy, typically) even when the stream itself
- * is perfectly safe.
- */
-function detectMixedContent(originalUrl: string): PlaybackError | null {
-  if (typeof window === 'undefined') return null
-  if (window.location.protocol !== 'https:') return null
-  if (!originalUrl.startsWith('http://')) return null
-
-  return {
-    kind: 'mixed-content',
-    title: 'Mixed content blocked',
-    message: 'This channel uses an insecure http:// URL, which your browser blocks on an https:// page.',
-    hint: 'Ask your provider for an https:// stream, or serve the app over http:// locally.',
-  }
-}
-
-/**
  * Detects browsers that should use native HLS playback instead of hls.js.
  *
  * Safari and iOS are the only platforms with a reliable native HLS pipeline,
@@ -153,6 +131,26 @@ function prefersNativeHls(): boolean {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 
   return isAppleWebKit
+}
+
+/**
+ * Decides which route a stream attempt should take.
+ *
+ * A plain `http://` stream on an `https://` page is blocked by the browser's
+ * mixed-content policy outright — it is not a fallback, it is a hard block —
+ * so it is routed through the proxy regardless of the proxy mode. The proxy
+ * is the only way to play such a stream.
+ *
+ * Every other URL follows the user's proxy mode unchanged.
+ *
+ * The check runs against the *original* stream URL, not the URL that is
+ * actually fetched. A proxied request points at the proxy, which may be
+ * served over http:// (a local proxy, typically) even when the stream itself
+ * is perfectly safe.
+ */
+function resolveRoute(streamUrl: string, mode: ProxyMode, startRoute: (mode: ProxyMode) => PlaybackRoute): PlaybackRoute {
+  if (needsProxyForMixedContent(streamUrl)) return 'proxy'
+  return startRoute(mode)
 }
 
 export function VideoPlayer(
@@ -195,7 +193,7 @@ export function VideoPlayer(
   // Destructure the stable callbacks so effect dependency arrays can depend on
   // them individually. Depending on the `fallback` object itself would restart
   // playback whenever the escalation state changed.
-  const { escalate, settle, currentRoute, startRoute } = fallback
+  const { escalate, settle, currentRoute, startRoute, noteRoute } = fallback
 
   // The parent may own the mode (so it can persist it); otherwise the player
   // keeps it locally.
@@ -237,23 +235,9 @@ export function VideoPlayer(
       setIsBuffering(true)
       setIsPlaying(false)
 
-      // The mixed-content check runs against the original stream URL, not
-      // the proxied one — a proxy served over http:// is not the problem.
-      const mixedContent = detectMixedContent(url)
-      if (mixedContent) {
-        setError(mixedContent)
-        setIsBuffering(false)
-        onError?.(mixedContent)
-        return
-      }
-
-      const isHlsSource = /\.m3u8(\?.*)?$/i.test(sourceUrl)
-
-      if (!isHlsSource) {
-        // Native playback for MP4/WebM and any other format the browser understands.
-        video.src = sourceUrl
-        return
-      }
+      // The mixed-content case is handled by the route decision, not here: an
+      // `http://` stream on an `https://` page is sent through the proxy
+      // instead of being failed outright.
 
       // Safari and iOS play HLS natively — use the browser's own pipeline there.
       if (prefersNativeHls() && video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -277,6 +261,8 @@ export function VideoPlayer(
           // to guarantee we only try to recover once per error type.
           let networkRecoveryAttempted = false
           let mediaRecoveryAttempted = false
+          // Whether the source has already been handed to the native player.
+          let nativeFallbackAttempted = false
 
           const hls: Hls = new Hls({
             enableWorker: true,
@@ -326,6 +312,33 @@ export function VideoPlayer(
             setCurrentLevel(hls.autoLevelEnabled ? -1 : data.level)
           })
 
+          /**
+           * Hands the source to the native <video> element.
+           *
+           * hls.js is given every stream, not just the ones whose URL ends in
+           * `.m3u8` — a PHP redirect script or an extensionless endpoint is
+           * still a valid manifest. When it turns out not to be one, the
+           * browser's own player may still handle it (MP4, WebM, a native
+           * MPEG-TS pipeline), so the native path is tried before the stream
+           * is declared broken.
+           *
+           * Returns false when the native path is not available, so the caller
+           * can continue with its own error handling.
+           */
+          const tryNativeFallback = (): boolean => {
+            if (nativeFallbackAttempted) return false
+            if (!video.canPlayType('video/mp4') && !video.canPlayType('video/webm')) {
+              return false
+            }
+
+            nativeFallbackAttempted = true
+            hls.destroy()
+            hlsRef.current = null
+            setIsBuffering(true)
+            video.src = sourceUrl
+            return true
+          }
+
           hls.on(Hls.Events.ERROR, (_event, data) => {
             if (!data.fatal) return
 
@@ -351,6 +364,13 @@ export function VideoPlayer(
                 if (!isManifestError && !networkRecoveryAttempted) {
                   networkRecoveryAttempted = true
                   hls.startLoad()
+                  return
+                }
+
+                // The source may not be a manifest at all — a PHP redirect
+                // script or an extensionless endpoint. Hand it to the native
+                // player before deciding the stream is broken.
+                if (isManifestError && tryNativeFallback()) {
                   return
                 }
 
@@ -382,6 +402,10 @@ export function VideoPlayer(
                 break
               }
               default: {
+                // A manifest parsing error means the body is not a manifest.
+                // The native player may still handle it.
+                if (tryNativeFallback()) return
+
                 fail(described)
                 hls.destroy()
                 hlsRef.current = null
@@ -417,9 +441,19 @@ export function VideoPlayer(
     if (!url) return
 
     // Decide the route for this attempt. In auto mode we always try direct
-    // first — escalation happens later, only if direct playback fails.
-    const route = startRoute(effectiveMode)
+    // first — escalation happens later, only if direct playback fails. The
+    // exception is an `http://` stream on an `https://` page, which the
+    // browser blocks outright and which therefore always goes through the
+    // proxy.
+    const route = resolveRoute(url, effectiveMode, startRoute)
     const sourceUrl = route === 'proxy' ? getProxiedUrl(url, true, proxyBase) : url
+
+    // When the player picked the proxy itself — an `http://` stream on an
+    // `https://` page — `startRoute` was not consulted, so the route badge
+    // and the escalation guard still need to learn about it.
+    if (needsProxyForMixedContent(url)) {
+      noteRoute(route)
+    }
 
     attachStream(sourceUrl, route)
 
@@ -436,7 +470,7 @@ export function VideoPlayer(
     }
     // `effectiveMode` is what actually changes when the user switches mode;
     // `reloadToken` forces a fresh attempt after a manual retry.
-  }, [url, effectiveMode, proxyBase, attachStream, reloadToken, startRoute])
+  }, [url, effectiveMode, proxyBase, attachStream, reloadToken, startRoute, noteRoute])
 
   // Reflect the element's own media events into React state.
   useEffect(() => {
@@ -471,7 +505,7 @@ export function VideoPlayer(
           mediaError.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
             ? 'This browser cannot play the provided stream format.'
             : 'The media element failed to load this stream.',
-        hint: 'Confirm the URL points to a valid HLS (.m3u8) or MP4 stream.',
+        hint: 'Confirm the URL points to a valid HLS, MP4 or MPEG-TS stream.',
       }
 
       // A native <video> load failure on a direct URL is often a CORS block

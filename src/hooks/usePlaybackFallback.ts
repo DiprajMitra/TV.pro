@@ -47,6 +47,23 @@ export function usePlaybackFallback() {
   }, [])
 
   /**
+   * Records the route an attempt is actually using.
+   *
+   * Used when the player picks the proxy for a reason of its own — an
+   * `http://` stream on an `https://` page is blocked by the browser, so the
+   * proxy is not a fallback but the only option. The route badge has to show
+   * that, and the escalation guard has to know the attempt did not start
+   * direct.
+   *
+   * Unlike `startRoute`, this does not clear the escalation flag: the player
+   * has already decided the route, so there is nothing left to escalate to.
+   */
+  const noteRoute = useCallback((nextRoute: PlaybackRoute) => {
+    routeRef.current = nextRoute
+    setRoute(nextRoute)
+  }, [])
+
+  /**
    * Decides whether a fatal error should trigger the proxy fallback.
    *
    * The mode is passed in rather than read from the hook's own state, because
@@ -97,10 +114,11 @@ export function usePlaybackFallback() {
       route,
       isFallingBack,
       startRoute,
+      noteRoute,
       escalate,
       currentRoute,
       settle,
     }),
-    [mode, route, isFallingBack, startRoute, escalate, currentRoute, settle],
+    [mode, route, isFallingBack, startRoute, noteRoute, escalate, currentRoute, settle],
   )
 }
