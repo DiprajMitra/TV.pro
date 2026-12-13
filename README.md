@@ -29,6 +29,7 @@ carry an XMLTV programme guide.
 | `npm run verify:proxy` | Build, then check the proxy endpoints in headless Chromium |
 | `npm run verify:epg` | Build, then check the playlist manager and the XMLTV guide |
 | `npm run verify:admin` | Build, then check the admin dashboard in headless Chromium |
+| `npm run verify:admin-curated` | Build, then check that the admin's playlists reach a visitor's sidebar |
 | `npm run verify:sports` | Build, then check the Sports Hub and the admin sports config |
 | `npm run verify:feed` | Build, then check the app against the **real** public score feed |
 | `npm run verify:spa` | Build, then check the SPA routing rules and the deep links |
@@ -76,6 +77,7 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── verify.mjs                # End-to-end checks in headless Chromium
 │   ├── verify-epg.mjs            # Playlist manager + XMLTV guide checks
 │   ├── verify-admin.mjs          # Admin dashboard checks in headless Chromium
+│   ├── verify-admin-curated.mjs  # Curated playlists reaching a visitor's sidebar
 │   ├── verify-live-feed.mjs      # The real public score feed, end to end
 │   ├── verify-spa-redirects.mjs  # SPA routing rules and the deep links
 │   ├── verify-sports.mjs         # Sports Hub + admin sports config checks
@@ -214,8 +216,15 @@ namespace — so a curated list reaches every visitor on any device:
 - **Publish** pushes the dataset to the worker. It needs the admin **token**.
 - **Pull** fetches the published dataset and adopts it, which is how a second
   device picks up what the first one published.
-- The **endpoint** is stored in `localStorage`; the **token** is stored in
-  `sessionStorage` and disappears with the tab.
+- The **endpoint** and the **token** are both stored in `localStorage`, so they
+  survive the tab being closed. The token's scope is "write to the shared
+  store of this one worker"; the admin password is already remembered the same
+  way.
+- The card says plainly which state the content is in — **only on this device**
+  before the store is configured, **not published yet** once it is configured
+  but nothing has been sent, and **published** afterwards. A dashboard that
+  cannot publish looks exactly like one that has, and the difference is whether
+  any visitor sees the playlists at all.
 
 The worker serves the dataset at `/api/admin/state`:
 
@@ -224,11 +233,37 @@ The worker serves the dataset at `/api/admin/state`:
 | `GET` | `/api/admin/state` | none — the player reads it for every visitor |
 | `PUT` | `/api/admin/state` | `Authorization: Bearer <ADMIN_TOKEN>` |
 
+#### Reaching the store from every device
+
+The player on another device has no session to read the endpoint from, so the
+endpoint has to come from the build. `VITE_ADMIN_SYNC_ENDPOINT` is that
+mechanism, and **without it the published store is unreachable for every
+visitor** — they fall back to their own empty `localStorage`.
+
+```bash
+VITE_ADMIN_SYNC_ENDPOINT=https://tv-pro.dipraj-mitra123.workers.dev \
+  npm run build
+```
+
+A device that has visited the dashboard once has the endpoint in
+`localStorage` too, which is how the second device in the workflow above picks
+it up without a rebuild.
+
 #### What the player does with it
 
 - Every **published** curated playlist is fetched automatically and its
   channels are added to the list. Their ids are namespaced by the playlist, so
   two providers using the same `tvg-id` cannot collide.
+- A **sports** playlist is a playlist like any other: its channels join the
+  sidebar as well as the Sports Hub, filed under the **Sports** group so they
+  are one click away rather than mixed into every category.
+- The fetch is **proxy-aware**. The direct request is tried first and the proxy
+  is the fallback, so a provider that sends no `Access-Control-Allow-Origin`
+  still loads instead of silently yielding nothing. A playlist pinned to
+  **Proxy** is always fetched through the proxy, even when the provider would
+  have allowed a direct request.
+- A playlist that fails to load is **reported** in the sidebar rather than
+  dropped: "no channels" and "the provider is down" look identical otherwise.
 - Every **pinned** custom channel is added to the top of the sidebar, under a
   **Featured / Live Matches** group. A live match that is on right now is worth
   more than two thousand catalogue entries.
@@ -712,6 +747,7 @@ npm run verify              # build, then run the end-to-end checks
 npm run verify:proxy        # build, then run the proxy-endpoint checks
 npm run verify:epg          # build, then run the playlist-manager and guide checks
 npm run verify:admin        # build, then run the admin-dashboard checks
+npm run verify:admin-curated  # build, then run the curated-content checks
 npm run verify:sports       # build, then run the Sports Hub checks
 npm run verify:feed         # build, then run the checks against the real score feed
 npm run verify:spa          # build, then check the built site's routing rules
@@ -751,6 +787,20 @@ be added and previewed, and that the published content reaches the sidebar
 with the pinned streams on top. It stands up a worker stand-in that refuses a
 write without the bearer token, and reads the published dataset from a second
 browser context — which is the whole point of the shared store.
+
+`npm run verify:admin-curated` drives the half of the feature that decides
+whether the admin's playlists reach a *visitor*: that the dashboard says
+plainly when the content is still local-only, that a playlist added under the
+**Playlists** tab reaches the sidebar, that a playlist added under the
+**Sports** tab reaches it too — filed under the **Sports** group — that a
+provider sending no CORS headers still loads because the fetch falls back to
+the proxy, and that a playlist pinned to **Proxy** is fetched through the proxy
+even when the provider would have allowed a direct request. The playlist
+fixtures are served from their own origin, because a fixture on the app's own
+origin is same-origin and the browser would read it without a CORS check
+anyway; the proxy records what it was asked for, so the checks assert where
+the traffic *went*. It also proves the token survives a reload, and that a
+published dataset reaches a second browser context.
 
 `npm run verify:sports` drives the Sports Hub: that the admin sports tab
 accepts a playlist, a hand-added channel and a featured match link, that the
@@ -850,14 +900,14 @@ Everything the app remembers lives in `localStorage`, under `tvpro.*` keys:
 | `tvpro.theaterMode.v1` | The theater mode preference |
 | `tvpro.admin.state.v1` | The curated dataset: playlists, custom channels and the sports configuration |
 | `tvpro.admin.syncEndpoint.v1` | The shared-store endpoint |
+| `tvpro.admin.syncToken.v1` | The shared-store bearer token |
 
-Two keys live in `sessionStorage` instead, because they should not outlive the
+One key lives in `sessionStorage` instead, because it should not outlive the
 tab:
 
 | Key | Holds |
 | --- | --- |
 | `tvpro.admin.session.v1` | The admin sign-in flag |
-| `tvpro.admin.syncToken.v1` | The shared-store bearer token |
 
 Entries written by an older build are normalised on load, so a playlist saved
 before the guide existed simply has no guide, and an admin dataset saved before
@@ -898,4 +948,30 @@ Note that the CORS proxy and the shared store are a **separate** Cloudflare
 Worker (`worker.js`), deployed on its own. The Pages site and the Worker are
 different deployments, so the `_redirects` rule does not affect the worker's
 `/api/admin/state` route.
+
+### Deploying the site
+
+The Pages project has **no Git provider attached**, so pushing to the
+repository does *not* redeploy it. The site is deployed by hand:
+
+```bash
+VITE_ADMIN_PASSWORD=your-password \
+VITE_ADMIN_SYNC_ENDPOINT=https://tv-pro.dipraj-mitra123.workers.dev \
+  npm run build
+
+npx wrangler pages deploy dist --project-name tv-pro
+```
+
+Both variables are baked into the bundle at build time:
+
+- `VITE_ADMIN_PASSWORD` is the key that unlocks `/admin`. **An unset variable
+  never means "no password required"** — the dashboard stays locked.
+- `VITE_ADMIN_SYNC_ENDPOINT` is the shared-store endpoint every visitor reads
+  the published dataset from. **A build without it cannot reach the store at
+  all**, so the admin's playlists stay invisible to anyone who has not visited
+  the dashboard on that device.
+
+A stale build is the usual cause of a symptom that the source no longer has —
+an error message the code was fixed to remove, still being shown to a visitor.
+When that happens, redeploy; the source is not the thing that is running.
 
