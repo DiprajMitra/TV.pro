@@ -11,6 +11,8 @@
  * hardcoded one.
  */
 
+import type { ProxyMode } from '../types'
+
 /**
  * Base URL of the deployed Cloudflare Worker.
  *
@@ -133,4 +135,77 @@ export function unwrapProxiedUrl(url: string): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * Whether a URL must be routed through the proxy because the page is served
+ * over `https://` and the URL is plain `http://`.
+ *
+ * The browser blocks such a subresource outright — it is not a fallback, it
+ * is a hard block — so the proxy is the only way to play the stream.
+ *
+ * Returns false when the page itself is served over `http://` (a local
+ * development server), where a plain `http://` stream loads fine.
+ */
+export function needsProxyForMixedContent(url: string): boolean {
+  if (typeof window === 'undefined') return false
+  if (window.location.protocol !== 'https:') return false
+  return url.startsWith('http://')
+}
+
+/**
+ * Fetches a playlist as text, retrying through the proxy when the direct
+ * request fails.
+ *
+ * The URL's extension is never consulted: playlists are routinely served as
+ * `.txt` (GitHub Gist raw links) or from an extensionless path, so the body
+ * is read as text and judged by its content.
+ *
+ * The direct attempt is tried first even in `auto` mode, so a provider that
+ * does send CORS headers is fetched without the proxy. When it fails — a CORS
+ * failure, a network error, or a non-2xx status — the proxy is used instead.
+ *
+ * @param url   The playlist URL. Any extension is accepted.
+ * @param mode  The user's proxy mode.
+ * @param base  The proxy base to route through. Defaults to the first known.
+ */
+export async function fetchPlaylistText(
+  url: string,
+  mode: ProxyMode,
+  base?: string,
+): Promise<{ text: string; viaProxy: boolean }> {
+  const direct = () => readText(url)
+  const proxied = () => readText(getProxiedUrl(url, true, base))
+
+  if (mode === 'direct') {
+    return { text: await direct(), viaProxy: false }
+  }
+
+  if (mode === 'proxy') {
+    return { text: await proxied(), viaProxy: true }
+  }
+
+  try {
+    return { text: await direct(), viaProxy: false }
+  } catch {
+    // The direct request failed — most often CORS, since the provider did not
+    // send `Access-Control-Allow-Origin`. The proxy is the fallback.
+    return { text: await proxied(), viaProxy: true }
+  }
+}
+
+/**
+ * Reads a URL as text, failing on a non-2xx status.
+ *
+ * The status is checked before the body is read so an HTML error page is
+ * reported as an HTTP error rather than as a malformed playlist.
+ */
+async function readText(url: string): Promise<string> {
+  const response = await fetch(url)
+
+  if (!response.ok) {
+    throw new Error(`Request failed with status ${response.status}`)
+  }
+
+  return response.text()
 }

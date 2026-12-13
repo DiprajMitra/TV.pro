@@ -90,17 +90,34 @@ export function parseExtInf(line: string): { duration: number; attributes: Recor
 }
 
 /**
+ * A short, stable digest of a string.
+ *
+ * Used to derive an id for channels whose name contains no Latin characters —
+ * a Chinese or Bangla name slugs to the empty string, and the raw stream URL
+ * would make an unreadable and unstable id.
+ *
+ * FNV-1a: small, dependency-free and deterministic across runs.
+ */
+function shortHash(value: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(36).padStart(7, '0')
+}
+
+/**
  * Builds a deterministic identifier for a channel.
  * Prefers `tvg-id`, falls back to a slug of the channel name.
  */
 function buildId(name: string, url: string, tvgId: string, taken: Set<string>): string {
-  const base =
-    tvgId ||
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') ||
-    url
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+
+  const base = tvgId || slug || `ch-${shortHash(name || url)}` || url
 
   let id = base
   let suffix = 2
@@ -109,6 +126,27 @@ function buildId(name: string, url: string, tvgId: string, taken: Set<string>): 
   }
   taken.add(id)
   return id
+}
+
+/**
+ * Whether a blob of text looks like an M3U playlist.
+ *
+ * Deliberately checks for the two markers that actually carry channel data —
+ * `#EXTM3U` (the header) and `#EXTINF` (an entry) — rather than the loose
+ * `#EXT` prefix, which also matches `#EXTVLCOPT` and friends.
+ *
+ * A playlist need not start with `#EXTM3U`: plenty of providers omit the
+ * header and emit `#EXTINF` lines alone, so either marker is enough. The
+ * leading-whitespace allowance covers a file that begins with blank lines or
+ * a byte-order mark.
+ *
+ * The check is on the *content*, never on the URL's extension: playlists are
+ * routinely served as `.txt` (GitHub Gist raw links) or from an
+ * extensionless path.
+ */
+export function looksLikePlaylist(text: string): boolean {
+  if (!text) return false
+  return /^\s*#EXTM3U/im.test(text) || /^\s*#EXTINF:/im.test(text)
 }
 
 /**
