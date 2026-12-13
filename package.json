@@ -11,6 +11,7 @@
     "typecheck": "tsc -b --noEmit",
     "verify": "npm run build && node scripts/verify.mjs",
     "verify:admin": "VITE_ADMIN_PASSWORD=verify-secret npm run build && node scripts/verify-admin.mjs",
+    "verify:admin-curated": "VITE_ADMIN_PASSWORD=verify-secret npm run build && node scripts/verify-admin-curated.mjs",
     "verify:sports": "VITE_ADMIN_PASSWORD=verify-secret npm run build && node scripts/verify-sports.mjs",
     "verify:feed": "npm run build && node scripts/verify-live-feed.mjs",
     "verify:epg": "npm run build && node scripts/verify-epg.mjs",
