@@ -1,4 +1,4 @@
-name = "tv-pro-cors-proxy"
+name = "tv-pro"
 main = "worker.js"
 compatibility_date = "2024-11-06"
 
@@ -10,11 +10,15 @@ compatibility_date = "2024-11-06"
 #
 #   wrangler secret put ADMIN_TOKEN
 #
-# The KV namespace id below is a placeholder — create the namespace first and
-# paste its id in:
+# The name above is "tv-pro" rather than something more descriptive because
+# the Workers Builds connection expects it: wrangler warns and overrides the
+# name when the two disagree, and the mismatch makes the build try to open a
+# pull request against itself.
+#
+# To create the namespace for a fresh account:
 #
 #   wrangler kv namespace create ADMIN_KV
 #
 [[kv_namespaces]]
 binding = "ADMIN_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "ad4b6577423c428a801cfbfff36f4477"
