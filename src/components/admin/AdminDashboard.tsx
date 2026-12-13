@@ -10,9 +10,11 @@ import {
   Loader2,
   Check,
   AlertTriangle,
+  Trophy,
 } from 'lucide-react'
 import type { AdminChannel, AdminPlaylist, AdminState } from '../../types/admin'
 import { FEATURED_GROUP } from '../../types/admin'
+import type { SportsConfig, SportsMatch } from '../../types/sports'
 import {
   addAdminChannel,
   addAdminPlaylist,
@@ -35,10 +37,14 @@ import {
   updateAdminPlaylist,
 } from '../../utils/adminStorage'
 import { parseM3U } from '../../utils/m3uParser'
+import { fetchScores } from '../../utils/sportsApi'
+import { SPORTS_LEAGUES } from '../../types/sports'
+import { sportsConfigOf } from '../../utils/sportsStorage'
 import { signOutAdmin } from '../../router'
 import AdminStatsCards from './AdminStatsCards'
 import AdminPlaylistManager from './AdminPlaylistManager'
 import AdminChannelManager from './AdminChannelManager'
+import AdminSportsSection from './AdminSportsSection'
 import StreamPreviewModal from './StreamPreviewModal'
 
 interface AdminDashboardProps {
@@ -48,19 +54,12 @@ interface AdminDashboardProps {
   onSignOut: () => void
 }
 
-
-
-/**
- * The sections the dashboard offers.
- *
- * The sports tab is added by the Sports Hub, so the type lives here rather
- * than in a shared module — it describes this component's own navigation.
- */
-type TabId = 'playlists' | 'channels'
+type TabId = 'playlists' | 'channels' | 'sports'
 
 const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
   { id: 'playlists', label: 'Playlists', icon: <ListVideo className="h-3.5 w-3.5" /> },
   { id: 'channels', label: 'Single streams', icon: <Radio className="h-3.5 w-3.5" /> },
+  { id: 'sports', label: 'Sports', icon: <Trophy className="h-3.5 w-3.5" /> },
 ]
 
 /**
@@ -82,7 +81,41 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
 
   const [testing, setTesting] = useState<AdminChannel | null>(null)
 
+  /**
+   * The matches the feed is currently showing.
+   *
+   * The sports tab needs them so the admin can attach a server to a match
+   * by picking it from a list rather than pasting an id.
+   */
+  const [liveMatches, setLiveMatches] = useState<SportsMatch[]>([])
+  const [matchesLoading, setMatchesLoading] = useState(false)
+
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  /**
+   * Loads the live matches for the sports tab.
+   *
+   * It runs once, when the tab is opened for the first time — the matches
+   * are only needed to pick one, so fetching them on every dashboard load
+   * would be a request nobody uses.
+   */
+  const loadMatches = useCallback(async () => {
+    setMatchesLoading(true)
+    try {
+      const feed = await fetchScores(SPORTS_LEAGUES, undefined, proxyBase)
+      setLiveMatches(feed.matches)
+    } finally {
+      setMatchesLoading(false)
+    }
+  }, [proxyBase])
+
+  // Load the matches the first time the sports tab is opened.
+  const matchesLoadedRef = useRef(false)
+  useEffect(() => {
+    if (tab !== 'sports' || matchesLoadedRef.current) return
+    matchesLoadedRef.current = true
+    void loadMatches()
+  }, [tab, loadMatches])
 
   /** Applies a change to the dataset and persists it. */
   const commit = useCallback((next: AdminState) => {
@@ -317,6 +350,27 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
   )
 
   /**
+   * The sports configuration.
+   *
+   * It is read out of the dataset rather than kept in its own state, so the
+   * sports tab and the rest of the dashboard can never disagree about what
+   * is published.
+   */
+  const sportsConfig = useMemo(() => sportsConfigOf(state), [state])
+
+  /**
+   * Writes the sports configuration back into the dataset.
+   *
+   * The timestamp is bumped so the shared store sees the change.
+   */
+  const changeSports = useCallback(
+    (next: SportsConfig) => {
+      commit({ ...state, sports: next, updatedAt: Date.now() })
+    },
+    [commit, state],
+  )
+
+  /**
    * Whether the shared store is configured.
    *
    * Derived from the endpoint and the token rather than read from storage, so
@@ -522,7 +576,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
             onMove={shiftPlaylist}
             onPreview={previewPlaylist}
           />
-        ) : (
+        ) : tab === 'channels' ? (
           <AdminChannelManager
             channels={state.channels}
             onAdd={addChannel}
@@ -530,6 +584,14 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
             onRemove={deleteChannel}
             onMove={shiftChannel}
             onTest={setTesting}
+          />
+        ) : (
+          <AdminSportsSection
+            config={sportsConfig}
+            onChange={changeSports}
+            liveMatches={liveMatches}
+            matchesLoading={matchesLoading}
+            onPreview={previewPlaylist}
           />
         )}
 

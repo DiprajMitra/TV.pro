@@ -12,6 +12,7 @@ import {
   Rss,
   Settings,
   Star,
+  Trophy,
   Tv as TvIcon,
   X,
 } from 'lucide-react'
@@ -25,6 +26,7 @@ import ProxySwitcher from './components/ProxySwitcher'
 import SettingsModal from './components/SettingsModal'
 import ShortcutHelp from './components/ShortcutHelp'
 import EpgPanel from './components/EpgPanel'
+import SportsHub from './components/sports/SportsHub'
 import type {
   Channel,
   ParsedPlaylist,
@@ -33,6 +35,7 @@ import type {
   ProxyEndpoint,
   ProxyMode,
 } from './types'
+import type { FeaturedMatchLink } from './types/sports'
 import { PROXY_MODE_LABELS } from './types'
 import { parseM3U } from './utils/m3uParser'
 import { getProxiedUrl, setKnownProxyBases, unwrapProxiedUrl } from './utils/proxy'
@@ -63,7 +66,7 @@ import {
 import { useStreamStatus } from './hooks/useStreamStatus'
 import { useEpg } from './hooks/useEpg'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
-import { useAdminContent, useAdminPlaylistChannels } from './hooks/useAdminContent'
+import { useAdminContent, useAdminPlaylistChannels, useSportsPlaylistChannels } from './hooks/useAdminContent'
 import { loadSyncEndpoint } from './utils/adminStorage'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
 
@@ -183,6 +186,26 @@ export default function App() {
       ...userChannels.filter((channel) => !curatedIds.has(channel.id)),
     ]
   }, [adminContent.featured, adminPlaylistChannels.channels, userChannels])
+
+  /**
+   * The channels the Sports Hub offers.
+   *
+   * They come from two places: the sports channels the admin tagged by hand,
+   * and the channels of the M3U playlists the admin designated as sports
+   * content. The hand-tagged ones come first — they are the ones the admin
+   * picked deliberately.
+   */
+  const sportsPlaylistChannels = useSportsPlaylistChannels(adminContent.sportsPlaylists)
+
+  const sportsChannels = useMemo(() => {
+    const curated = adminContent.sportsChannels
+    const fromPlaylists = sportsPlaylistChannels.channels
+
+    // A channel that is in both lists is shown once.
+    const curatedIds = new Set(curated.map((channel) => channel.id))
+
+    return [...curated, ...fromPlaylists.filter((channel) => !curatedIds.has(channel.id))]
+  }, [adminContent.sportsChannels, sportsPlaylistChannels.channels])
 
   /** The player's imperative handle, used by the keyboard shortcuts. */
   const playerRef = useRef<VideoPlayerHandle>(null)
@@ -622,6 +645,32 @@ export default function App() {
     saveLastChannel(channel.id)
   }, [])
 
+  /**
+   * Plays a match's server.
+   *
+   * The server is turned into an ordinary channel and handed to the same
+   * selection path as everything else, so the proxy rules, the EPG lookup
+   * and the "last channel" memory all apply to it exactly as they do to a
+   * channel from a playlist.
+   */
+  const selectMatchServer = useCallback(
+    (server: FeaturedMatchLink) => {
+      selectChannel({
+        id: `match-${server.id}`,
+        name: server.label,
+        url: server.url,
+        logo: '',
+        group: 'Featured / Live Matches',
+        tvgId: '',
+        attributes: {
+          'sports-proxy-mode': server.proxyMode,
+          'sports-match-id': server.matchId,
+        },
+      })
+    },
+    [selectChannel],
+  )
+
   const toggleFavorite = useCallback((channel: Channel) => {
     setFavorites((current) => {
       const next = new Set(current)
@@ -883,6 +932,21 @@ export default function App() {
           >
             <ListVideo className="h-3.5 w-3.5" />
             Channels
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'sports'}
+            onClick={() => setView('sports')}
+            data-testid="nav-sports"
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-200 ${
+              view === 'sports'
+                ? 'bg-accent/15 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Trophy className="h-3.5 w-3.5" />
+            Sports
           </button>
         </div>
 
@@ -1201,6 +1265,23 @@ export default function App() {
               )}
             </div>
           </div>
+
+          {/* The Sports Hub — its own view of the main stage, beside the
+              channel list. The player stays above it, so picking a match
+              plays without leaving the page. */}
+          {view === 'sports' && (
+            <div className="border-t border-white/10 px-4 py-5 sm:px-6">
+              <SportsHub
+                sportsChannels={sportsChannels}
+                serversByMatch={adminContent.matchServers}
+                showAllChannelsOnMatchCards={adminContent.showAllChannelsOnMatchCards}
+                activeChannelId={activeChannel?.id ?? null}
+                proxyBase={activeProxyBase}
+                onSelectChannel={selectChannel}
+                onSelectServer={selectMatchServer}
+              />
+            </div>
+          )}
 
           {/* Channel list — inline on mobile, in the drawer; the sidebar owns it on desktop */}
           <div className="border-t border-white/10 lg:hidden">
