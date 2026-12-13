@@ -13,7 +13,11 @@
     "verify:admin": "VITE_ADMIN_PASSWORD=verify-secret npm run build && node scripts/verify-admin.mjs",
     "verify:sports": "VITE_ADMIN_PASSWORD=verify-secret npm run build && node scripts/verify-sports.mjs",
     "verify:feed": "npm run build && node scripts/verify-live-feed.mjs",
+    "verify:epg": "npm run build && node scripts/verify-epg.mjs",
     "verify:spa": "npm run build && node scripts/verify-spa-redirects.mjs",
+    "verify:proxy": "npm run build && node scripts/verify-proxy.mjs",
+    "verify:worker": "node scripts/verify-worker.mjs",
+    "verify:xmltv": "node scripts/verify-xmltv.mjs",
     "verify:latency": "node scripts/verify-live-latency.mjs",
     "live:serve": "node scripts/live-server.mjs"
   },

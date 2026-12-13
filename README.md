@@ -2,6 +2,11 @@
 
 A modern, responsive web-based IPTV player. Paste a playlist URL or drop in a
 local `.m3u` file, then browse, search and watch live streams in the browser.
+Several playlists can be saved and switched between, and each one can carry an
+XMLTV programme guide.
+
+A hidden **admin dashboard** at `/admin` curates playlists and standalone match
+links for every visitor of the player.
 
 ## Getting started
 
@@ -11,7 +16,8 @@ npm run dev
 ```
 
 Open http://localhost:5173 and click **Playlists → Load demo playlist** to try it
-immediately.
+immediately. The same dialog manages the playlists you save — and each one can
+carry an XMLTV programme guide.
 
 | Script              | Purpose                        |
 | ------------------- | ------------------------------ |
@@ -20,8 +26,27 @@ immediately.
 | `npm run preview`   | Serve the production build     |
 | `npm run typecheck` | TypeScript only, no emit       |
 | `npm run verify`    | Build, then run the end-to-end checks in a headless browser |
+| `npm run verify:proxy` | Build, then check the proxy endpoints in headless Chromium |
+| `npm run verify:epg` | Build, then check the playlist manager and the XMLTV guide |
+| `npm run verify:admin` | Build, then check the admin dashboard in headless Chromium |
+| `npm run verify:sports` | Build, then check the Sports Hub and the admin sports config |
+| `npm run verify:feed` | Build, then check the app against the **real** public score feed |
+| `npm run verify:spa` | Build, then check the SPA routing rules and the deep links |
+| `npm run verify:worker` | Check the Cloudflare Worker in plain Node |
+| `npm run verify:xmltv` | Check the XMLTV parser in plain Node |
 | `npm run verify:latency` | Check the live-edge math in plain Node |
 | `npm run live:serve` | Serve a synthetic live HLS stream on port 8788 |
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_ADMIN_PASSWORD` | The password that unlocks `/admin`. When it is unset the dashboard stays **locked** — an unset variable never means "no password required". |
+| `VITE_ADMIN_SYNC_ENDPOINT` | The base URL of the worker that holds the shared store. When it is set, every visitor reads the published dataset from there, so a curated list reaches any device. |
+
+```bash
+VITE_ADMIN_PASSWORD=your-password npm run build
+```
 
 ## Tech stack
 
@@ -29,53 +54,330 @@ immediately.
 - **Tailwind CSS 3** — dark-mode-first, cinema palette
 - **lucide-react** — icon set (no emoji used as icons)
 - **hls.js** — HLS playback, loaded on demand only when an `.m3u8` stream plays
+- **Pathname routing** — hand-rolled in `src/router.tsx`. The app has two
+  routes, so a routing library would be a dependency bought for one
+  conditional; this matches the house style of hand-rolled parsers and keeps
+  the runtime dependencies at four.
 
 ## Project structure
 
 ```
 .
-├── worker.js                 # Cloudflare Worker — CORS proxy
+├── worker.js                 # Cloudflare Worker — CORS proxy + shared store
 ├── wrangler.toml             # Wrangler config for the Worker
+├── public/
+│   ├── _redirects                # SPA rewrite rule, copied into dist/
+│   └── favicon.svg
 ├── scripts/
 │   ├── live-server.mjs           # Synthetic live HLS server (verification)
 │   ├── verify-live-latency.mjs   # Live-edge math, checked in plain Node
-│   └── verify.mjs                # End-to-end checks in headless Chromium
+│   ├── verify-xmltv.mjs          # XMLTV parser, checked in plain Node
+│   ├── verify.mjs                # End-to-end checks in headless Chromium
+│   ├── verify-epg.mjs            # Playlist manager + XMLTV guide checks
+│   ├── verify-admin.mjs          # Admin dashboard checks in headless Chromium
+│   ├── verify-live-feed.mjs      # The real public score feed, end to end
+│   ├── verify-spa-redirects.mjs  # SPA routing rules and the deep links
+│   ├── verify-sports.mjs         # Sports Hub + admin sports config checks
+│   ├── verify-worker.mjs         # Cloudflare Worker, checked in plain Node
+│   └── verify-proxy.mjs          # Proxy endpoint checks in headless Chromium
 ├── src/
 │   ├── components/
+│   │   ├── admin/
+│   │   │   ├── AdminChannelManager.tsx  # The single-stream / match-links tab
+│   │   │   ├── AdminDashboard.tsx        # The dashboard shell: stats, tabs, sync
+│   │   │   ├── AdminLogin.tsx            # The password gate
+│   │   │   ├── AdminPlaylistManager.tsx  # The playlist tab
+│   │   │   ├── AdminSportsSection.tsx    # The sports tab: playlists, channels, match links
+│   │   │   ├── AdminStatsCards.tsx       # The top row of stat cards
+│   │   │   └── StreamPreviewModal.tsx    # hls.js preview for a single stream
+│   │   ├── sports/
+│   │   │   ├── MatchCard.tsx        # One match: teams, score, live minute, countdown
+│   │   │   ├── MatchStreamDrawer.tsx # The stream selector for a match
+│   │   │   ├── SportsChannelStrip.tsx # The horizontal row of sports channels
+│   │   │   └── SportsHub.tsx        # The Sports view: strips, filters, match groups
 │   │   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
 │   │   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
 │   │   ├── ChannelSidebar.tsx    # Search, status controls, category pills, channel list
+│   │   ├── EpgPanel.tsx          # "Now Playing" / "Up Next" strip under the player
 │   │   ├── LiveStatus.tsx        # LIVE badge + sync-to-live control
 │   │   ├── MiniPlayer.tsx        # Placeholder that holds the player's slot
-│   │   ├── PlaylistLoader.tsx    # URL / file / demo loader dialog
+│   │   ├── PlaylistLoader.tsx    # The playlist manager: Load / Manage tabs
+│   │   ├── ProxySwitcher.tsx     # Top-bar dropdown for the active proxy endpoint
+│   │   ├── SettingsModal.tsx     # Proxy endpoint management
 │   │   ├── ShortcutHelp.tsx      # Keyboard shortcut cheat sheet
 │   │   └── VideoPlayer.tsx       # hls.js integration + custom controls
 │   ├── data/
 │   │   └── demoPlaylist.ts       # Built-in demo playlist + starter playlists
 │   ├── hooks/
+│   │   ├── useAdminContent.ts    # Reads the curated dataset for the player
+│   │   ├── useEpg.ts             # Guide fetch, parse, index and now/next lookup
 │   │   ├── useKeyboardShortcuts.ts # Global key handling
 │   │   ├── usePlaybackFallback.ts # Decides when to escalate direct → proxy
+│   │   ├── useSports.ts          # Live scores, 60-second refresh, no playback interruption
 │   │   └── useStreamStatus.ts     # Batched probe state + abort orchestration
 │   ├── types/
-│   │   └── index.ts              # Channel, ParsedPlaylist, PlaybackError, …
+│   │   ├── admin.ts              # AdminPlaylist, AdminChannel, AdminState, …
+│   │   ├── index.ts              # Channel, ParsedPlaylist, EpgProgramme, …
+│   │   └── sports.ts             # SportsMatch, SportsChannel, FeaturedMatchLink, …
 │   ├── utils/
+│   │   ├── adminStorage.ts       # The admin data layer: local + shared store
+│   │   ├── epgSource.ts          # Guide fetching + gzip detection
 │   │   ├── liveLatency.ts        # Live-edge threshold and label math
 │   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
 │   │   ├── proxy.ts              # getProxiedUrl / isProxiedUrl helpers
+│   │   ├── sportsApi.ts          # ESPN scoreboard fetch + match normalisation
+│   │   ├── sportsFormat.ts       # Countdown, kickoff and score formatting
+│   │   ├── sportsStorage.ts      # The sports data layer (pure, Node-importable)
 │   │   ├── storage.ts            # localStorage persistence
-│   │   └── streamStatus.ts       # Concurrent HEAD/GET probe engine
+│   │   ├── streamStatus.ts       # Concurrent HEAD/GET probe engine
+│   │   └── xmltvParser.ts        # XMLTV tag scanner, timestamps, now/next
 │   ├── App.tsx                   # Layout, state, playlist loading
+│   ├── Root.tsx                  # The router: / → player, /admin → dashboard
 │   ├── index.css                 # Tailwind layers + component classes
-│   └── main.tsx
+│   ├── main.tsx
+│   └── router.tsx                # Pathname routing + the admin session
 └── README.md
 ```
 
 ## Features
 
-### Playlist input
+### Admin dashboard (`/admin`)
+
+A hidden dashboard for curating the content every visitor of the player sees.
+**Nothing in the player UI links to it** — no icon, no button, no menu item.
+The only way in is to type the path.
+
+#### Routing and access
+
+| Path | What renders |
+| --- | --- |
+| `/` | The player |
+| `/admin` | The login screen, or the dashboard once signed in |
+
+The password is checked against `VITE_ADMIN_PASSWORD` and the session is kept
+in `sessionStorage`, so it ends when the tab closes. A **Logout** button clears
+it immediately. When the variable is unset the dashboard stays locked and says
+so — an unset password never means "no password required".
+
+> The password is inlined into the JavaScript bundle, so this is a **UI gate,
+> not a secret**. It keeps a casual visitor out of the dashboard; it does not
+> stop someone who reads the source. For a real secret, put the check behind
+> the server (the worker's shared store already takes a bearer token for
+> writes) and drop the client-side check.
+
+#### What the dashboard holds
+
+**Curated playlists** — a name, an `.m3u` URL, a default proxy mode
+(`Auto` / `Cloudflare Proxy` / `Direct`), and a published/hidden toggle. They
+can be added, edited, reordered, hidden and deleted.
+
+A **Preview / Parse Check** button fetches the playlist and reports how many
+channels were detected *before* it is saved, so a dead URL is caught at the
+point it is entered rather than by a viewer later.
+
+**Custom channels** — a standalone `.m3u8` link for a live match or a channel
+that has no playlist: title, stream URL, category ("Football", "BDIX"), logo
+URL, and a pinned toggle. A **Test Stream** button opens a small hls.js
+preview so the link can be verified before it is published.
+
+**Sports configuration** — the sports playlists, the hand-added sports
+channels and the featured match links, described under
+[Sports Hub](#sports-hub) below.
+
+#### Stats cards
+
+| Card | Shows |
+| --- | --- |
+| **Active playlists** | How many curated playlists are published, and how many are hidden |
+| **Custom channels** | How many pinned streams there are, and how many are unpinned |
+| **Proxy health** | Whether `play.dipraj-mitra123.workers.dev` is reachable, and how long it took |
+| **Player** | An **Open live player** button, which opens `/` in a new tab |
+
+#### Export and import
+
+**Export JSON** downloads the whole dataset as a file; **Import JSON** restores
+one. An import *replaces* the dataset rather than merging with it — a restore
+is a restore, and merging would make it impossible to remove an entry by
+restoring an older backup.
+
+#### Local and shared storage
+
+The dataset lives in `localStorage` by default, so the dashboard works out of
+the box with no server at all.
+
+It can also be **published to a shared store** — the Cloudflare Worker's KV
+namespace — so a curated list reaches every visitor on any device:
+
+- **Publish** pushes the dataset to the worker. It needs the admin **token**.
+- **Pull** fetches the published dataset and adopts it, which is how a second
+  device picks up what the first one published.
+- The **endpoint** is stored in `localStorage`; the **token** is stored in
+  `sessionStorage` and disappears with the tab.
+
+The worker serves the dataset at `/api/admin/state`:
+
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/admin/state` | none — the player reads it for every visitor |
+| `PUT` | `/api/admin/state` | `Authorization: Bearer <ADMIN_TOKEN>` |
+
+#### What the player does with it
+
+- Every **published** curated playlist is fetched automatically and its
+  channels are added to the list. Their ids are namespaced by the playlist, so
+  two providers using the same `tvg-id` cannot collide.
+- Every **pinned** custom channel is added to the top of the sidebar, under a
+  **Featured / Live Matches** group. A live match that is on right now is worth
+  more than two thousand catalogue entries.
+- The viewer's own **Add temporary URL** option is untouched — the curated
+  content adds to the list, it does not replace it.
+
+### Sports Hub
+
+A second view in the player, next to **All Channels**, that shows live football
+scores and the fixtures around them, with one click from a match card to a
+stream.
+
+#### The admin side (`/admin` → Sports)
+
+The dashboard carries a **Sports** tab, stored in the same dataset as the rest
+of the configuration and published to the shared store the same way.
+
+- **Sports playlists** — designate one or more M3U playlists as sports
+  sources. Each has a name, a URL and a proxy mode, and the admin can preview
+  it before saving to see how many channels it yields.
+- **Sports channels** — add individual channels by hand, with a title, stream
+  URL, logo, sport and league tags, and a proxy mode of **Auto** / **Proxy** /
+  **Direct**. The mode follows the same meaning as everywhere else in the app:
+  auto lets the player decide, proxy forces the CORS proxy, direct forbids it.
+- **Featured match links** — attach specific `.m3u8` URLs to a match, each with
+  a label ("Server 1 - HD", "Server 2 - BDIX") and its own proxy mode. The
+  match picker is populated from the live feed, and matches that have left the
+  feed but still have servers attached stay selectable so a link is never
+  orphaned.
+- **Show all Sports M3U channels on match cards** — the fallback toggle. When
+  a match has no attached servers, the viewer is offered the whole sports
+  lineup instead of an empty drawer.
+
+The sports configuration is additive: a dataset written before this feature
+existed loads as an empty sports configuration rather than an error.
+
+#### The scores
+
+The scores come from ESPN's public soccer scoreboard, which needs no API key
+and sends `Access-Control-Allow-Origin: *` — so the browser reads it directly.
+
+| League | Slug |
+| --- | --- |
+| Premier League | `eng.1` |
+| Champions League | `uefa.champions` |
+| La Liga | `esp.1` |
+| Serie A | `ita.1` |
+| Bundesliga | `ger.1` |
+| Europa League | `uefa.europa` |
+
+Every match is normalised to one shape — id, league, both teams with their
+badge, both scores, status (`LIVE` / `UPCOMING` / `FINISHED`), the minute, and
+the kickoff time.
+
+Three details the normalisation is careful about:
+
+- The **minute is the feed's own wording**, kept verbatim — `67'`, `HT`, `FT`.
+  A half-time break is not rewritten as `45'`.
+- A **missing score is `null`, not `0`**, so a match that has not kicked off
+  never renders as `0 - 0`.
+- The **window is yesterday through two days ahead**, not just today. The
+  feed's default is "today", which would drop an evening fixture that kicks off
+  past midnight.
+
+When the network blocks the feed, the fetch **falls back to the CORS proxy** —
+the same escalation the player already uses for streams, so there is one
+mental model rather than two.
+
+#### The player side
+
+The **Sports** tab opens the hub:
+
+- A **channel strip** across the top — the sports channels from the admin's
+  playlists and hand-added channels, one click to tune.
+- **Filter pills** built from the leagues that actually answered. A pill that
+  leads to an empty grid is a dead end, so it is not offered.
+- **Live Now** with a pulsing red badge and the live minute, **Upcoming** with
+  a ticking countdown and the local kickoff time, and **Completed**. The live
+  section is always rendered even when empty, so an empty feed does not look
+  like a broken one.
+- Clicking a card opens the **stream selector**: the servers attached to that
+  match, and beneath them the whole sports lineup for quick switching, with the
+  channels in the match's own league ordered first.
+
+Scores refresh **every 60 seconds**. The refresh lives in its own hook and its
+own state, so a new score re-renders the hub and nothing else — the `<video>`
+element is never touched and playback is not interrupted. A refresh that
+supersedes an in-flight request aborts the old one.
+
+### Playlist manager
+The **Playlists** button opens a two-tab dialog: **Load** adds a playlist,
+**Manage** holds the ones already saved.
+
+**Load**
 - Remote `.m3u` / `.m3u8` URL, or a local file via the file picker.
-- Recent playlist URLs are remembered in `localStorage` (last 10).
+- An optional **Name** field, so a playlist can be saved as "Football" rather
+  than as a hostname. It is cleared after a successful load, and the name of an
+  already-saved playlist is never silently replaced by its hostname.
 - A built-in demo playlist and two public starter playlists are one click away.
+
+**Manage**
+- Every saved playlist, with an **Active** badge on the one on screen.
+- **Load** switches to a playlist; **Refresh** re-fetches it *and* its guide
+  without touching its name or configuration.
+- **Rename** turns the name into an inline field — Enter commits, Escape
+  cancels.
+- **Remove** deletes the entry, along with its guide URL.
+- A **proxy dropdown** pins the playlist to a specific endpoint, or lets it
+  follow the global selection.
+- An **EPG guide URL** field, described below.
+
+The manager always opens on the **Load** tab, because that is the button people
+reach for to type a URL.
+
+Up to 25 playlists are kept. The oldest is dropped beyond that — at roughly
+260 bytes an entry the whole list is about 7 KB, well inside the storage quota.
+
+### Programme guide (EPG)
+A playlist can be given an optional **XMLTV** guide URL, and the app then shows
+what is on right now and what comes next underneath the player.
+
+- Plain `.xml` and gzipped `.xml.gz` guides are both accepted, and the
+  gzip is detected from the response itself rather than from the file
+  extension — providers serve `.xml.gz` as plain XML and `.xml` gzipped, so
+  the extension alone is not enough. The gzip **magic bytes** on the raw body
+  are the ground truth.
+- The guide is fetched with the same proxy rule as the playlist: direct in
+  Auto and Direct mode, through the proxy in Force Proxy.
+- The guide is **never persisted**. A 50 MB guide would blow the
+  `localStorage` quota instantly, and it is stale within hours — only the URL
+  is stored.
+- The panel is not rendered at all when no guide is configured, and it is
+  hidden while the player is docked in the corner, where a "Now Playing"
+  strip would read as belonging to nothing.
+
+**Matching** is by exact equality on normalised ids — never fuzzy. A channel is
+looked up by its `tvg-id`, then its `tvg-name`, then its display name; the
+guide is looked up by its channel `id` and by its `display-name`. Showing the
+*wrong* programme under "Now Playing" is worse than showing none, so an
+approximate match is never accepted.
+
+A channel the guide does not list reads **"No programme information"**, so
+"the guide failed to load" and "this channel is not in it" stay
+distinguishable.
+
+**Times** are shown in the guide's own UTC offset — `12:00 +0100` reads as
+`12:00` — because a guide is published for a particular region, and
+converting it to the viewer's zone would show a programme an hour early or
+late.
+
+When the guide has a hole where a programme should be, the panel says
+**"Coming up"** rather than claiming something is playing.
 
 ### M3U parser (`src/utils/m3uParser.ts`)
 - Handles `#EXTM3U`, `#EXTINF`, `#EXTGRP` and ignores unknown directives.
@@ -87,6 +389,29 @@ immediately.
   to a slugged id.
 - Malformed entries are skipped and reported through `warnings` rather than
   throwing.
+
+### XMLTV parser (`src/utils/xmltvParser.ts`)
+- A hand-rolled tag scanner, in the same style as the M3U parser: no DOM, no
+  React, no browser globals. That keeps it importable in plain Node, so it
+  can be unit-tested without a browser (`npm run verify:xmltv`).
+- Handles comments, CDATA sections (taken literally, not entity-decoded),
+  `<!DOCTYPE>` declarations, processing instructions, self-closing tags and
+  both quote styles in attributes.
+- Decodes the five predefined XML entities plus numeric (`&#38;`) and hex
+  (`&#x26;`) character references. An unknown entity is left as written, so a
+  vendor-specific entity still shows something.
+- Reads the XMLTV timestamp format `YYYYMMDDHHMMSS +ZZZZ`, with the offset,
+  the minutes and the seconds all optional. Ranges are validated by hand —
+  `Date.UTC` rolls a month of 13 over into the next year rather than
+  rejecting it.
+- A programme missing its `channel`, `start` or `stop`, one with an
+  unreadable time, or one that ends before it starts is skipped with a
+  warning. **The scanner never throws** — a malformed guide degrades to
+  "fewer programmes and a warning" rather than breaking the player.
+- Id normalisation trims and collapses internal whitespace and folds the case,
+  but does *not* remove whitespace entirely: `"BBC 1"` must not match
+  `"BBC1"`, because that is a real-world mismatch that would produce a wrong
+  programme rather than a missing one.
 
 ### Channel sidebar
 - Live search across channel name and group.
@@ -203,8 +528,11 @@ the playlist dialog. The selection is persisted in `localStorage`.
 | Mode      | Behaviour                                                                  |
 | --------- | -------------------------------------------------------------------------- |
 | `Auto`    | Try the direct URL first. On a fatal network error, retry via the proxy.   |
-| `Proxy`   | Always route playlist and stream requests through the Worker.                |
+| `Proxy`   | Always route playlist and stream requests through the proxy.                |
 | `Direct`  | Never use the proxy — a CORS-blocked channel fails with an error, as asked. |
+
+The mode says *whether* the proxy is used; the endpoint switcher in the top bar
+says *which* proxy. The two are independent.
 
 In `Auto` mode a channel that works directly is **never** proxied. When the
 fallback kicks in the badge reads `Auto → Proxy` and a notice appears over the
@@ -233,32 +561,64 @@ anything.
 Most IPTV providers do not send `Access-Control-Allow-Origin`, so the browser
 blocks the playlist and segment requests. `worker.js` is a Cloudflare Worker
 that re-adds those headers and rewrites the relative URLs inside `.m3u8`
-playlists so segments are fetched through the proxy too.
+playlists so segments are fetched through the proxy too. The same worker also
+serves the admin dashboard's shared store.
 
 Deploy it:
 
 ```bash
 npm install -g wrangler
 wrangler login
+wrangler kv namespace create ADMIN_KV   # paste the id into wrangler.toml
+wrangler secret put ADMIN_TOKEN         # the token the dashboard writes with
 wrangler deploy
 ```
 
-The app expects it at `https://play.dipraj-mitra123.workers.dev/` (see
-`PROXY_BASE` in `src/utils/proxy.ts`).
+### Proxy endpoints
 
-Toggle it from the header globe icon, the proxy mode badge in the player, or
-the **CORS proxy** selector in the playlist dialog. When the proxy is used:
+The app does not ship with a single hardcoded proxy — it ships with two, and
+you can add, edit and remove them from **Settings** (the gear icon in the top
+bar):
 
-- The playlist is fetched via `GET {PROXY_BASE}?url={encoded}`.
-- Relative URLs inside the playlist are resolved against the **original** target,
-  not the proxy URL.
+| Endpoint       | URL                                          | Notes                        |
+| -------------- | -------------------------------------------- | ---------------------------- |
+| **Cloud Proxy** | `https://play.dipraj-mitra123.workers.dev`   | The deployed Worker.         |
+| **Local Proxy** | `http://localhost:8080/proxy`                 | A Node.js proxy on this machine. |
+
+Each endpoint needs only a name and a base URL — the target is appended as a
+`?url=` query parameter, so `http://localhost:8080/proxy` is asked for
+`http://localhost:8080/proxy/?url=<encoded target>`.
+
+The **switcher in the top bar** changes the active endpoint without opening
+the dialog. It shows the endpoint in use, and marks one that is pinned to the
+current playlist.
+
+### Per-playlist endpoints
+
+A playlist can be pinned to a specific endpoint, which overrides the global
+selection for that playlist — useful when one provider needs the cloud proxy
+and another only works through the local one. The pin is stored with the
+playlist and is reapplied whenever it is loaded.
+
+Assign one from **Settings → Proxy for the current playlist**, or from the
+proxy dropdown on the playlist's row in the manager's **Manage** tab.
+
+### How the proxy is applied
+
+- The playlist is fetched via `GET {proxy}?url={encoded}`.
+- Relative URLs inside the playlist are resolved against the **original**
+  target, not the proxy URL.
 - Stream URLs are wrapped so hls.js pulls segments through the proxy.
-- URLs the worker already rewrote are left alone, so nothing is double-wrapped
-  — `getProxiedUrl()` is idempotent.
+- URLs a proxy already rewrote are unwrapped back to their origin, so a
+  channel is never pinned to whichever endpoint happened to be active when it
+  was loaded — switching the endpoint re-routes it.
 
 In `Auto` mode the playlist itself is fetched directly and only individual
 streams escalate to the proxy on failure. In `Force Proxy` mode the playlist is
-fetched through the Worker as well.
+fetched through the proxy as well.
+
+Everything is persisted in `localStorage`, under `tvpro.proxyEndpoints.v1` and
+`tvpro.activeProxyId.v1`.
 
 ## Notes on real playlists
 
@@ -272,6 +632,13 @@ channels.
 
 ```bash
 npm run verify          # build, then run the end-to-end checks
+npm run verify:proxy    # build, then run the proxy-endpoint checks
+npm run verify:epg      # build, then run the playlist-manager and guide checks
+npm run verify:admin    # build, then run the admin-dashboard checks
+npm run verify:sports   # build, then run the Sports Hub checks
+npm run verify:feed     # build, then run the checks against the real score feed
+npm run verify:worker   # just the Cloudflare Worker, in plain Node
+npm run verify:xmltv    # just the XMLTV parser, in plain Node
 npm run verify:latency  # just the live-edge math
 ```
 
@@ -279,6 +646,65 @@ npm run verify:latency  # just the live-edge math
 keyboard shortcuts and their guards, the LIVE badge on a live stream, the
 sync-to-live control, the absence of the badge on a VOD, the mini player, and
 theater mode.
+
+`npm run verify:proxy` drives the proxy configuration end to end: the default
+endpoints, the navbar switcher, the settings modal, the endpoint a stream
+actually reaches, a per-playlist override, and persistence across a reload.
+It runs two recording proxies, so the checks assert where the traffic *went*
+rather than only what the interface shows.
+
+`npm run verify:epg` drives the playlist manager and the guide: naming a
+playlist when it is added, renaming it, switching between playlists,
+refreshing one, matching a programme by `tvg-id`, and showing "Now Playing"
+and "Up Next". It also serves the same guide four ways — plain, gzipped as
+`application/gzip`, gzipped but labelled `application/xml`, and plain but
+announced as `Content-Encoding: gzip` — because the gzip detection has to be
+right in every combination, and the wrong one shows a corrupt guide rather
+than an error.
+
+`npm run verify:admin` drives the dashboard: that `/` shows the player and
+`/admin` shows the login screen, that a wrong password is refused and the
+right one is not, that the player carries no link to `/admin`, that a playlist
+can be added, renamed, reordered, hidden and previewed, that a match link can
+be added and previewed, and that the published content reaches the sidebar
+with the pinned streams on top. It stands up a worker stand-in that refuses a
+write without the bearer token, and reads the published dataset from a second
+browser context — which is the whole point of the shared store.
+
+`npm run verify:sports` drives the Sports Hub: that the admin sports tab
+accepts a playlist, a hand-added channel and a featured match link, that the
+hub renders live, upcoming and finished matches, that the filter pills narrow
+the grid, that the countdown ticks, that clicking a card opens the stream
+selector with the attached servers on top of the whole sports lineup, and that
+the scores refresh on their own without interrupting playback. It stubs the
+feed's *response* — the app's real ESPN URL is the one under test.
+
+`npm run verify:feed` points the browser at the **real** public feed. It is
+deliberately separate from the stubbed suite, because a failure here means the
+feed changed or is unreachable, not that the app is broken: the other suite
+proves the app's own code is correct, and only a live check can prove the
+endpoint still answers in the shape the app expects.
+
+`npm run verify:spa` checks the built site's routing rules: that
+`_redirects` reached `dist/`, that it carries the catch-all, and — the part
+that matters — that a browser loading `/admin` directly, and refreshing it,
+renders the admin screen rather than a 404. The rules are read from the built
+file rather than hard-coded, so a change to the rule is checked against the
+change.
+
+`npm run verify:worker` drives the worker directly, with a fake KV binding and
+a real upstream server: that a write without the token is refused, that a
+read of an empty store is an empty dataset rather than an error, that the
+proxy still forwards a target, and that relative segments inside an `.m3u8`
+are still rewritten through the proxy. The proxy branch matters as much as the
+store — it is what every playlist and every segment goes through, and a
+change to its headers breaks playback everywhere without a visible error in
+the app.
+
+`npm run verify:xmltv` and `npm run verify:latency` check the pure logic in
+plain Node. `src/utils/xmltvParser.ts` and `src/utils/liveLatency.ts` import
+nothing from the browser, so they can be bundled with esbuild and exercised
+without one.
 
 The LIVE badge needs a genuine live playlist, and there isn't one to borrow:
 every public HLS test stream is VOD — they all carry an `#EXT-X-ENDLIST`,
@@ -288,6 +714,78 @@ serves a sliding window over them with no `#EXT-X-ENDLIST` and an advancing
 media sequence. The media is real video; the playlist behaves like a live
 one, which is what the badge reads.
 
-The live-edge math is checked separately in plain Node — `src/utils/liveLatency.ts`
-imports nothing, so it can be bundled and exercised without a browser.
+It takes the segments from the **lowest-bitrate** rendition of that playlist.
+The media is only the carrier for the behaviour under test, and the 720p
+rendition is three megabytes a segment arriving eight seconds later — long
+enough that the buffer never fills before the check's window closes, which
+fails the test for reasons that have nothing to do with the app. The 240p
+rendition is a tenth of the size and arrives in a third of a second, which
+keeps the test about the live edge rather than about the upstream's
+bandwidth.
+
+## Persistence
+
+Everything the app remembers lives in `localStorage`, under `tvpro.*` keys:
+
+| Key | Holds |
+| --- | --- |
+| `tvpro.playlists.v1` | The saved playlists: id, name, URL, proxy pin and guide URL |
+| `tvpro.activePlaylistId.v1` | The id of the playlist on screen |
+| `tvpro.favorites.v1` | The favourite channel ids |
+| `tvpro.lastChannel.v1` | The channel that was playing last |
+| `tvpro.proxyMode.v1` | The proxy routing mode |
+| `tvpro.proxyEndpoints.v1` | The configured proxy endpoints |
+| `tvpro.activeProxyId.v1` | The globally selected endpoint |
+| `tvpro.hideOffline.v1` | The "hide offline channels" preference |
+| `tvpro.theaterMode.v1` | The theater mode preference |
+| `tvpro.admin.state.v1` | The curated dataset: playlists, custom channels and the sports configuration |
+| `tvpro.admin.syncEndpoint.v1` | The shared-store endpoint |
+
+Two keys live in `sessionStorage` instead, because they should not outlive the
+tab:
+
+| Key | Holds |
+| --- | --- |
+| `tvpro.admin.session.v1` | The admin sign-in flag |
+| `tvpro.admin.syncToken.v1` | The shared-store bearer token |
+
+Entries written by an older build are normalised on load, so a playlist saved
+before the guide existed simply has no guide, and an admin dataset saved before
+the sports section existed loads with an empty sports configuration.
+
+## Deployment notes
+
+The app is a single-page application with two paths. A static host must serve
+`index.html` for `/admin` as well as `/` — the usual "SPA rewrite" rule:
+
+| Host | Rule |
+| --- | --- |
+| Cloudflare Pages | `/* /index.html 200` |
+| Netlify | `/* /index.html 200` |
+| Nginx | `try_files $uri $uri/ /index.html;` |
+
+**For Cloudflare Pages this is already set up.** `public/_redirects` holds the
+rule, and Vite copies everything in `public/` into `dist/` during the build,
+so the file is deployed with the rest of the site:
+
+```
+/*    /index.html   200
+```
+
+A real file always wins over the rule — the assets and the favicon are still
+served as themselves, and only a path with no matching file is rewritten to
+the app shell.
+
+The Vite dev server does the same thing already, so `/admin` survives a
+refresh in development.
+
+`npm run verify:spa` checks the built output against these rules: that
+`_redirects` is in `dist/`, that it carries the catch-all, and that a browser
+loading `/admin` directly — and refreshing it — renders the admin screen
+rather than a 404.
+
+Note that the CORS proxy and the shared store are a **separate** Cloudflare
+Worker (`worker.js`), deployed on its own. The Pages site and the Worker are
+different deployments, so the `_redirects` rule does not affect the worker's
+`/api/admin/state` route.
 
