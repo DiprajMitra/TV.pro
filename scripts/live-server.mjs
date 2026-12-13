@@ -65,7 +65,7 @@ async function loadSource() {
   let base = SOURCE_MANIFEST
 
   if (isMaster) {
-    const variant = lines.find((line) => line.length > 0 && !line.startsWith('#'))
+    const variant = pickVariant(lines)
     if (!variant) {
       throw new Error('The source master playlist listed no variants.')
     }
@@ -106,6 +106,50 @@ async function fetchPlaylistLines(url) {
     throw new Error(`Could not load ${url}: HTTP ${response.status}`)
   }
   return (await response.text()).split('\n').map((line) => line.trim())
+}
+
+/**
+ * Picks the variant to take the segments from.
+ *
+ * The *lowest* bitrate is chosen, not the first one. The fixture's job is to
+ * prove the live edge behaves like a live edge, and the media is only the
+ * carrier for that — a 720p rendition is three megabytes a segment and takes
+ * eight seconds to arrive from the upstream, which is long enough that the
+ * buffer never fills before the test's window closes. The 240p rendition is a
+ * tenth of the size and arrives in a third of a second, which keeps the test
+ * about the live edge rather than about the upstream's bandwidth.
+ */
+function pickVariant(lines) {
+  // A master playlist alternates an #EXT-X-STREAM-INF line with the URI of
+  // the variant it describes, so the attributes and the URI have to be read
+  // as pairs.
+  const variants = []
+  let pending = null
+
+  for (const line of lines) {
+    if (line.length === 0) continue
+
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      const match = line.match(/BANDWIDTH=(\d+)/)
+      pending = match ? Number(match[1]) : Number.POSITIVE_INFINITY
+      continue
+    }
+
+    if (line.startsWith('#')) continue
+
+    if (pending !== null) {
+      variants.push({ uri: line, bandwidth: pending })
+      pending = null
+    }
+  }
+
+  if (variants.length === 0) {
+    // A playlist that is not a master — there is nothing to choose.
+    return lines.find((line) => line.length > 0 && !line.startsWith('#')) ?? null
+  }
+
+  variants.sort((a, b) => a.bandwidth - b.bandwidth)
+  return variants[0].uri
 }
 
 /**

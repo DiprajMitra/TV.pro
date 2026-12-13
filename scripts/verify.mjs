@@ -278,6 +278,15 @@ async function main() {
     check('ArrowUp switches back', (await channelHeading(page)) === headingBefore)
 
     // The shortcuts must not fire while the viewer is typing.
+    //
+    // The player's state is made deterministic first: paused and unmuted.
+    // Without that, a stream that happens to pause or unmute itself while the
+    // keystrokes are in flight looks exactly like a shortcut firing, and the
+    // check becomes a coin toss rather than an assertion.
+    await page.locator('video').evaluate((video) => {
+      video.pause()
+      video.muted = false
+    })
     await page.focus('#channel-search')
     await page.keyboard.type('Live')
     const typed = await page.inputValue('#channel-search')
@@ -296,8 +305,16 @@ async function main() {
       'the shortcuts do not fire while typing',
       (await page.locator('video').evaluate((v) => v.paused)) === pausedBeforeTyping &&
         (await page.locator('video').evaluate((v) => v.muted)) === mutedBeforeTyping,
+      `paused ${pausedBeforeTyping} → ${await page.locator('video').evaluate((v) => v.paused)}, muted ${mutedBeforeTyping} → ${await page.locator('video').evaluate((v) => v.muted)}`,
     )
     await page.fill('#channel-search', '')
+
+    // The check above paused the video on purpose; the live-edge checks that
+    // follow need it running again.
+    await page.locator('video').evaluate((video) => {
+      void video.play().catch(() => undefined)
+    })
+    await waitFor(async () => page.locator('video').evaluate((v) => !v.paused), 10000)
 
     // ---------------------------------------------------------------------
     console.log('\nThe LIVE badge')
@@ -360,6 +377,11 @@ async function main() {
     // Back to a live channel so there is a picture to dock.
     await selectChannel(page, 'Live Two')
     await waitFor(async () => (await page.getByTestId('live-badge').count()) > 0, 30000)
+
+    // The badge appears as soon as the manifest parses, which is before the
+    // first frame is on screen. The docking check below asserts that
+    // playback continues, so the video has to be running by then.
+    await waitFor(async () => !(await page.locator('video').evaluate((v) => v.paused)), 30000)
 
     await page.getByRole('button', { name: 'Mini player' }).click()
     await waitFor(async () => (await page.getByTestId('mini-player-placeholder').count()) > 0, 5000)
