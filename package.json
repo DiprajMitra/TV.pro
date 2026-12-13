@@ -18,6 +18,8 @@
     "verify:proxy": "npm run build && node scripts/verify-proxy.mjs",
     "verify:worker": "node scripts/verify-worker.mjs",
     "verify:worker-manifest": "node scripts/verify-worker-manifest.mjs",
+    "verify:m3u": "node scripts/verify-m3u-parser.mjs",
+    "verify:streams": "npm run build && node scripts/verify-streams.mjs",
     "verify:xmltv": "node scripts/verify-xmltv.mjs",
     "verify:latency": "node scripts/verify-live-latency.mjs",
     "live:serve": "node scripts/live-server.mjs"
