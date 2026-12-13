@@ -210,12 +210,25 @@ export default {
       });
 
       const contentType = response.headers.get("content-type") || "";
+
+      // A manifest is identified by its content type, its extension, or — the
+      // ground truth — its first bytes. Providers serve HLS manifests from PHP
+      // scripts and from extensionless paths far too often for either header
+      // to be reliable on its own.
+      const sniffed = await sniffManifest(response.clone());
+
       const isM3u8 =
         contentType.includes("mpegurl") ||
         contentType.includes("x-mpegurl") ||
-        parsedTarget.pathname.endsWith(".m3u8");
+        parsedTarget.pathname.endsWith(".m3u8") ||
+        sniffed;
 
       const cors = corsHeaders();
+
+      // Relative URLs resolve against the *final* URL, not the requested one:
+      // the manifest may have been reached through a redirect, and its
+      // relative segments are relative to where it actually lives.
+      const base = response.url || parsedTarget.toString();
 
       // Rewrite relative URLs inside .m3u8 playlists so chunks also use the proxy
       if (isM3u8) {
@@ -231,13 +244,13 @@ export default {
             // Rewrite URI="..." attributes inside tags like #EXT-X-KEY or #EXT-X-MEDIA
             if (trimmed.startsWith("#")) {
               return line.replace(/URI="([^"]+)"/g, (_, uri) => {
-                const resolved = new URL(uri, parsedTarget).toString();
+                const resolved = new URL(uri, base).toString();
                 return `URI="${proxyOrigin}?url=${encodeURIComponent(resolved)}"`;
               });
             }
 
             // Rewrite media segment or sub-playlist lines
-            const resolved = new URL(trimmed, parsedTarget).toString();
+            const resolved = new URL(trimmed, base).toString();
             return `${proxyOrigin}?url=${encodeURIComponent(resolved)}`;
           })
           .join("\n");
@@ -270,3 +283,39 @@ export default {
     }
   },
 };
+
+/**
+ * Reads the first bytes of a response and reports whether it is an HLS
+ * manifest.
+ *
+ * The content type and the URL extension both lie often enough — a PHP
+ * script returning a manifest as `text/html`, a manifest served from
+ * `/live/2/` — that the body itself is the only reliable signal.
+ *
+ * Only the first bytes are read, and the response is read from a clone, so
+ * the original body still streams through untouched. Buffering the whole
+ * response for every proxied segment would be wasteful.
+ *
+ * @param response The response to sniff. Its body is consumed.
+ * @returns True when the body starts with the `#EXTM3U` header.
+ */
+async function sniffManifest(response) {
+  try {
+    const reader = response.body?.getReader();
+    if (!reader) return false;
+
+    const { value, done } = await reader.read();
+    if (done || !value) return false;
+
+    // The header may be preceded by a byte-order mark or whitespace.
+    const head = new TextDecoder()
+      .decode(value.subarray(0, 64))
+      .replace(/^﻿/, "")
+      .trimStart();
+
+    return head.startsWith("#EXTM3U");
+  } catch {
+    // A body that cannot be read is not a manifest we can rewrite.
+    return false;
+  }
+}
