@@ -163,7 +163,11 @@ export function parseM3U(raw: string, source?: string): ParsedPlaylist {
     const name = pending.name || attributes['tvg-name'] || 'Unnamed channel'
     const tvgId = attributes['tvg-id'] || ''
 
-    const { 'tvg-id': _a, 'tvg-logo': _b, 'tvg-name': _c, 'group-title': _d, group: _e, ...rest } = attributes
+    // `tvg-id` and `tvg-logo` have dedicated fields, and `group-title` and
+    // `group` become the channel's group — so only those are dropped here.
+    // `tvg-name` is kept: the EPG guide uses it to match a channel that has no
+    // `tvg-id`.
+    const { 'tvg-id': _a, 'tvg-logo': _b, 'group-title': _d, group: _e, ...rest } = attributes
 
     channels.push({
       id: buildId(name, url, tvgId, takenIds),

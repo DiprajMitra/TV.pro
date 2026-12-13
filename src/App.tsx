@@ -9,6 +9,7 @@ import {
   PictureInPicture2,
   RefreshCw,
   Rss,
+  Settings,
   Star,
   Tv as TvIcon,
   X,
@@ -19,32 +20,57 @@ import MiniPlayer from './components/MiniPlayer'
 import ChannelSidebar from './components/ChannelSidebar'
 import ChannelListItem from './components/ChannelListItem'
 import PlaylistLoader from './components/PlaylistLoader'
+import ProxySwitcher from './components/ProxySwitcher'
+import SettingsModal from './components/SettingsModal'
 import ShortcutHelp from './components/ShortcutHelp'
-import type { Channel, ParsedPlaylist, PlaybackError, PlaylistSource, ProxyMode } from './types'
+import EpgPanel from './components/EpgPanel'
+import type {
+  Channel,
+  ParsedPlaylist,
+  PlaybackError,
+  PlaylistSource,
+  ProxyEndpoint,
+  ProxyMode,
+} from './types'
 import { PROXY_MODE_LABELS } from './types'
 import { parseM3U } from './utils/m3uParser'
-import { getProxiedUrl, isProxiedUrl } from './utils/proxy'
+import { getProxiedUrl, setKnownProxyBases, unwrapProxiedUrl } from './utils/proxy'
 import {
+  loadActivePlaylistId,
+  loadActiveProxyId,
   loadFavorites,
   loadHideOffline,
   loadLastChannel,
   loadPlaylists,
+  loadProxyEndpoints,
   loadProxyMode,
   loadTheaterMode,
   removePlaylist,
+  renamePlaylist,
+  saveActivePlaylistId,
+  saveActiveProxyId,
   saveFavorites,
   saveHideOffline,
   saveLastChannel,
   savePlaylists,
+  saveProxyEndpoints,
   saveProxyMode,
   saveTheaterMode,
+  setPlaylistEpgUrl,
   upsertPlaylist,
 } from './utils/storage'
 import { useStreamStatus } from './hooks/useStreamStatus'
+import { useEpg } from './hooks/useEpg'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
 
 export default function App() {
+  /**
+   * The channels from the playlist the viewer loaded themselves.
+   *
+   * Kept apart from the curated channels the admin publishes, so the two can
+   * be merged in one place and the featured ones can be pinned on top.
+   */
   const [channels, setChannels] = useState<Channel[]>([])
   const [playlistMeta, setPlaylistMeta] = useState<Omit<ParsedPlaylist, 'channels'>>({
     totalEntries: 0,
@@ -58,11 +84,42 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false)
   const [playlistError, setPlaylistError] = useState<string | null>(null)
   const [loaderOpen, setLoaderOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [playbackError, setPlaybackError] = useState<PlaybackError | null>(null)
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
   const [proxyMode, setProxyMode] = useState<ProxyMode>('auto')
+  const [proxyEndpoints, setProxyEndpoints] = useState<ProxyEndpoint[]>([])
+  const [activeProxyId, setActiveProxyId] = useState('')
+  /**
+   * The proxy endpoint the current playlist is pinned to.
+   *
+   * `null` means the playlist follows the global selection, which is what
+   * every playlist uses until the user assigns one explicitly.
+   */
+  const [playlistProxyId, setPlaylistProxyId] = useState<string | null>(null)
+  /**
+   * The URL of the playlist that is currently loaded.
+   *
+   * Empty when no playlist is loaded — the demo playlist and an uploaded
+   * file have no URL to match a saved entry against.
+   */
+  const [activePlaylistUrl, setActivePlaylistUrl] = useState('')
+  /**
+   * The id of the saved playlist that is currently loaded.
+   *
+   * Null when the loaded playlist is not a saved one — the demo playlist and an
+   * uploaded file have no saved entry to point at.
+   */
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null)
+  /**
+   * Bumped to force a re-fetch of the guide for the same URL.
+   *
+   * A refresh re-fetches the playlist *and* its guide, because a guide that was
+   * fetched yesterday is exactly as stale as the playlist was.
+   */
+  const [epgRefreshToken, setEpgRefreshToken] = useState(0)
   const [hideOffline, setHideOffline] = useState(false)
   const [theaterMode, setTheaterMode] = useState(false)
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false)
@@ -70,6 +127,7 @@ export default function App() {
   const [miniPlayerEnabled, setMiniPlayerEnabled] = useState(false)
   const [playerOutOfView, setPlayerOutOfView] = useState(false)
   const [pipActive, setPiPActive] = useState(false)
+
 
   /** The player's imperative handle, used by the keyboard shortcuts. */
   const playerRef = useRef<VideoPlayerHandle>(null)
@@ -103,6 +161,139 @@ export default function App() {
     streamStatus.reset()
   }, [streamStatus.reset])
 
+  /**
+   * The endpoint a request should be routed through right now.
+   *
+   * A playlist pinned to a specific endpoint wins over the global
+   * selection; otherwise the globally selected endpoint is used.
+   */
+  const activeProxy = useMemo(() => {
+    const pinned = playlistProxyId
+      ? proxyEndpoints.find((endpoint) => endpoint.id === playlistProxyId)
+      : undefined
+    const global = proxyEndpoints.find((endpoint) => endpoint.id === activeProxyId)
+    return pinned ?? global ?? proxyEndpoints[0]
+  }, [proxyEndpoints, activeProxyId, playlistProxyId])
+
+  /** The base URL of the endpoint currently in use. */
+  const activeProxyBase = activeProxy?.url
+
+  /**
+   * The guide URL of the playlist that is currently loaded.
+   *
+   * Derived from the active playlist rather than kept in its own state, so
+   * switching playlists changes the guide automatically and switching to a
+   * playlist without one clears it. Empty means "no guide" — the panel is
+   * not rendered at all.
+   */
+  const activePlaylistEpgUrl = useMemo(() => {
+    if (!activePlaylistId) return ''
+    return playlists.find((playlist) => playlist.id === activePlaylistId)?.epgUrl ?? ''
+  }, [activePlaylistId, playlists])
+
+  /**
+   * Applies a new endpoint list.
+   *
+   * The list is also registered with the proxy helpers, so that URLs already
+   * routed through any of these endpoints are recognised as proxied and are
+   * not wrapped a second time.
+   *
+   * If the active endpoint is no longer in the list, the selection moves to
+   * the first remaining endpoint — the app always needs somewhere to route
+   * through.
+   */
+  const applyProxyEndpoints = useCallback(
+    (endpoints: ProxyEndpoint[]) => {
+      setProxyEndpoints(endpoints)
+      saveProxyEndpoints(endpoints)
+      setKnownProxyBases(endpoints.map((endpoint) => endpoint.url))
+
+      setActiveProxyId((current) => {
+        if (endpoints.some((endpoint) => endpoint.id === current)) return current
+        const fallback = endpoints[0]?.id
+        if (fallback) saveActiveProxyId(fallback)
+        return fallback ?? current
+      })
+    },
+    [],
+  )
+
+  /** Selects the globally active proxy endpoint. */
+  const changeActiveProxy = useCallback(
+    (id: string) => {
+      setActiveProxyId(id)
+      saveActiveProxyId(id)
+      // Verdicts collected through the old proxy say nothing about the new one.
+      streamStatus.reset()
+    },
+    [streamStatus.reset],
+  )
+
+  /**
+   * Pins the current playlist to a proxy endpoint.
+   *
+   * Passing null clears the pin, so the playlist follows the global
+   * selection again. The pin is written to the saved playlist too, so it
+   * survives a reload and is reapplied when the playlist is loaded again.
+   */
+  const changePlaylistProxy = useCallback(
+    (id: string | null) => {
+      setPlaylistProxyId(id)
+      // The streams themselves are re-routed by the player's effect, but any
+      // status verdict gathered through the old proxy is now stale.
+      streamStatus.reset()
+    },
+    [streamStatus.reset],
+  )
+
+  /**
+   * Pins the playlist that is currently loaded to a proxy endpoint.
+   *
+   * Unlike {@link changePlaylistProxy}, this also writes the pin to the
+   * saved playlist, so it is reapplied the next time that playlist loads.
+   */
+  const pinCurrentPlaylist = useCallback(
+    (id: string | null) => {
+      changePlaylistProxy(id)
+
+      setPlaylists((current) => {
+        const next = current.map((playlist) =>
+          playlist.url === activePlaylistUrl ? { ...playlist, proxyId: id } : playlist,
+        )
+        savePlaylists(next)
+        return next
+      })
+    },
+    [changePlaylistProxy, activePlaylistUrl],
+  )
+
+  /**
+   * Pins a saved playlist to a proxy endpoint.
+   *
+   * The assignment is stored with the playlist, so it survives a reload and
+   * is reapplied whenever that playlist is loaded. When the changed playlist
+   * is the one currently loaded, its live pin follows too.
+   */
+  const changeSavedPlaylistProxy = useCallback(
+    (playlistId: string, id: string | null) => {
+      setPlaylists((current) => {
+        const next = current.map((playlist) =>
+          playlist.id === playlistId ? { ...playlist, proxyId: id } : playlist,
+        )
+        savePlaylists(next)
+
+        // The live playlist follows its saved entry, so changing the pin of
+        // the playlist on screen takes effect immediately.
+        if (next.some((playlist) => playlist.id === playlistId && playlist.url === activePlaylistUrl)) {
+          setPlaylistProxyId(id)
+        }
+
+        return next
+      })
+    },
+    [activePlaylistUrl],
+  )
+
   const sidebarRef = useRef<HTMLDivElement>(null)
 
   // Hydrate persisted state once on mount.
@@ -112,11 +303,24 @@ export default function App() {
     setProxyMode(loadProxyMode())
     setHideOffline(loadHideOffline())
     setTheaterMode(loadTheaterMode())
+    setActivePlaylistId(loadActivePlaylistId())
+
+    const endpoints = loadProxyEndpoints()
+    const activeId = loadActiveProxyId(endpoints)
+    setProxyEndpoints(endpoints)
+    setActiveProxyId(activeId)
+    // Write the configuration out on first load, so the defaults become an
+    // explicit, inspectable configuration rather than an implicit fallback.
+    saveProxyEndpoints(endpoints)
+    saveActiveProxyId(activeId)
+    // Register the configured proxies so already-proxied URLs are not
+    // wrapped a second time.
+    setKnownProxyBases(endpoints.map((endpoint) => endpoint.url))
   }, [])
 
   /** Parses playlist text and installs the resulting channels. */
   const applyPlaylist = useCallback(
-    (text: string, sourceUrl?: string, proxied = false) => {
+    (text: string, sourceUrl?: string, proxied = false, playlistId?: string | null) => {
       const parsed = parseM3U(text, sourceUrl)
 
       if (parsed.channels.length === 0) {
@@ -126,16 +330,18 @@ export default function App() {
         return false
       }
 
-      // Route every stream through the CORS proxy when it is enabled. Streams
-      // that the worker already rewrote (because the playlist itself came
-      // through the proxy) point at the proxy already, so they are left alone.
-      const channels = proxied
-        ? parsed.channels.map((channel) =>
-            isProxiedUrl(channel.url)
-              ? channel
-              : { ...channel, url: getProxiedUrl(channel.url, true) },
-          )
-        : parsed.channels
+      // Channels keep their *original* stream URL, so that switching the
+      // proxy endpoint later re-routes them instead of leaving them pinned
+      // to whichever endpoint happened to be active at load time.
+      //
+      // A playlist fetched through the proxy comes back with its URLs
+      // rewritten to point at the proxy (the worker does this so segments
+      // are fetched through it too). Those are unwrapped back to their
+      // origin, so the proxy can be applied afresh at request time.
+      const channels = parsed.channels.map((channel) => {
+        const original = proxied ? unwrapProxiedUrl(channel.url) : null
+        return original ? { ...channel, url: original } : channel
+      })
 
       setChannels(channels)
       setPlaylistMeta({ totalEntries: parsed.totalEntries, warnings: parsed.warnings })
@@ -144,6 +350,11 @@ export default function App() {
       setActiveGroup('All')
       setShowFavoritesOnly(false)
       setSidebarOpen(false)
+      // Remember which playlist is loaded, so its proxy pin can be found
+      // among the saved playlists.
+      setActivePlaylistUrl(sourceUrl ?? '')
+      setActivePlaylistId(playlistId ?? null)
+      saveActivePlaylistId(playlistId ?? null)
 
       // Verdict collected for the previous playlist says nothing about this one.
       streamStatus.reset()
@@ -161,13 +372,23 @@ export default function App() {
 
   /** Loads the demo playlist bundled with the app. */
   const loadDemo = useCallback(() => {
-    applyPlaylist(DEMO_PLAYLIST, undefined, proxyMode === 'proxy')
+    applyPlaylist(DEMO_PLAYLIST, undefined, proxyMode === 'proxy', 'pl-demo')
     setLoaderOpen(false)
   }, [applyPlaylist, proxyMode])
 
-  /** Fetches a remote playlist URL. */
+  /**
+   * Fetches a remote playlist URL.
+   *
+   * @param url     The playlist URL.
+   * @param label   The name to save the playlist under. When omitted, the
+   *                name already saved for the URL is kept, and failing that
+   *                the hostname is used.
+   * @param proxyId The endpoint to route this playlist through. When
+   *                omitted, the pin saved with the playlist is used, and
+   *                failing that the globally selected endpoint.
+   */
   const loadFromUrl = useCallback(
-    async (url: string) => {
+    async (url: string, label?: string, proxyId?: string | null) => {
       setIsLoading(true)
       setPlaylistError(null)
 
@@ -176,8 +397,22 @@ export default function App() {
       // blocked us entirely — the user needs to force the proxy themselves.
       const viaProxy = proxyMode === 'proxy'
 
+      // A playlist pinned to an endpoint uses it for both the playlist fetch
+      // and its streams; otherwise the global selection applies.
+      const saved = playlists.find((playlist) => playlist.url === url)
+      const effectiveProxyId = proxyId !== undefined ? proxyId : (saved?.proxyId ?? null)
+      // A name the user typed wins; otherwise the name the playlist was
+      // already saved under is kept, so re-loading never renames it.
+      const effectiveLabel = label?.trim() || saved?.label || undefined
+      const endpoint = effectiveProxyId
+        ? proxyEndpoints.find((item) => item.id === effectiveProxyId)
+        : undefined
+      const proxyBase = endpoint?.url ?? activeProxyBase
+
       try {
-        const response = await fetch(getProxiedUrl(url, viaProxy), { mode: 'cors' })
+        const response = await fetch(getProxiedUrl(url, viaProxy, proxyBase), {
+          mode: 'cors',
+        })
 
         if (!response.ok) {
           throw new Error(`Server responded with ${response.status} ${response.statusText}`)
@@ -191,23 +426,26 @@ export default function App() {
 
         // Relative URLs inside the playlist must resolve against the original
         // target, not the proxy URL, or they would point at the proxy itself.
-        if (applyPlaylist(text, url, viaProxy)) {
+        if (applyPlaylist(text, url, viaProxy, saved?.id ?? `pl-${url}`)) {
           setPlaylists((current) => {
             const next = upsertPlaylist(current, {
-              id: `pl-${url}`,
-              label: new URL(url).hostname,
+              id: saved?.id ?? `pl-${url}`,
+              label: effectiveLabel,
               url,
+              proxyId: effectiveProxyId,
             })
             savePlaylists(next)
             return next
           })
+          // The playlist now follows the endpoint it was loaded through.
+          setPlaylistProxyId(effectiveProxyId)
           setLoaderOpen(false)
         }
       } catch (error) {
         const message =
           error instanceof TypeError
             ? viaProxy
-              ? 'Could not reach the CORS proxy. Check that the Worker is deployed and reachable.'
+              ? 'Could not reach the CORS proxy. Check that the endpoint is deployed and reachable.'
               : 'Could not reach that URL. The server may block cross-origin (CORS) requests from the browser — switch the proxy mode to "Force Proxy" and try again.'
             : error instanceof Error
               ? error.message
@@ -217,7 +455,7 @@ export default function App() {
         setIsLoading(false)
       }
     },
-    [applyPlaylist, proxyMode],
+    [applyPlaylist, proxyMode, proxyEndpoints, activeProxyBase, playlists],
   )
 
   /** Reads a locally uploaded .m3u file. */
@@ -230,7 +468,7 @@ export default function App() {
         const text = await file.text()
         // A local playlist still points at remote streams, so those still need
         // the proxy when it is enabled.
-        if (applyPlaylist(text, undefined, proxyMode === 'proxy')) {
+        if (applyPlaylist(text, undefined, proxyMode === 'proxy', `pl-file-${file.name}`)) {
           setPlaylists((current) => {
             const next = upsertPlaylist(current, {
               id: `pl-file-${file.name}`,
@@ -248,7 +486,7 @@ export default function App() {
         setIsLoading(false)
       }
     },
-    [applyPlaylist, proxyMode],
+    [applyPlaylist, proxyMode, activeProxyBase],
   )
 
   const removeSavedPlaylist = useCallback((id: string) => {
@@ -258,6 +496,68 @@ export default function App() {
       return next
     })
   }, [])
+
+  /** Renames a saved playlist and persists the change. */
+  const renameSavedPlaylist = useCallback((id: string, label: string) => {
+    setPlaylists((current) => {
+      const next = renamePlaylist(current, id, label)
+      savePlaylists(next)
+      return next
+    })
+  }, [])
+
+  /** Sets or clears a saved playlist's guide URL and persists the change. */
+  const changePlaylistEpg = useCallback((id: string, epgUrl: string) => {
+    setPlaylists((current) => {
+      const next = setPlaylistEpgUrl(current, id, epgUrl)
+      savePlaylists(next)
+      return next
+    })
+  }, [])
+
+  /**
+   * Re-fetches a saved playlist and its guide.
+   *
+   * The label and the guide URL are left alone — the user configured them,
+   * and a refresh is about the content, not the configuration. The guide is
+   * re-fetched too, because a guide that was fetched yesterday is exactly as
+   * stale as the playlist was.
+   */
+  const refreshPlaylist = useCallback(
+    async (id: string) => {
+      const playlist = playlists.find((entry) => entry.id === id)
+      if (!playlist) return
+
+      await loadFromUrl(playlist.url, playlist.label, playlist.proxyId)
+      setEpgRefreshToken((token) => token + 1)
+    },
+    [playlists, loadFromUrl],
+  )
+
+  /**
+   * The guide for the playlist on screen.
+   *
+   * The guide follows the same proxy rule as the playlist: direct in auto and
+   * direct mode, through the proxy when the user forces it.
+   */
+  const epg = useEpg({
+    url: activePlaylistEpgUrl,
+    useProxy: proxyMode === 'proxy',
+    proxyBase: activeProxyBase,
+    refreshToken: epgRefreshToken,
+  })
+
+  /**
+   * What is on now, and what follows, on the channel being watched.
+   *
+   * The guide's status is a dependency because the lookup reads the parsed
+   * guide out of a ref — the ref changes when the guide arrives, but React
+   * cannot see that, so the status is what tells the memo to run again.
+   */
+  const epgNowNext = useMemo(
+    () => epg.lookup(activeChannel),
+    [epg.lookup, epg.status, activeChannel],
+  )
 
   /** Selects a channel and remembers it for the next session. */
   const selectChannel = useCallback((channel: Channel) => {
@@ -294,8 +594,11 @@ export default function App() {
 
   /** Runs a status check across every channel in the current playlist. */
   const runStatusCheck = useCallback(() => {
-    streamStatus.check(channels.map((channel) => ({ id: channel.id, url: channel.url })))
-  }, [channels, streamStatus.check])
+    streamStatus.check(
+      channels.map((channel) => ({ id: channel.id, url: channel.url })),
+      activeProxyBase,
+    )
+  }, [channels, streamStatus.check, activeProxyBase])
 
   // Derived, filtered channel list.
   const filteredChannels = useMemo(() => {
@@ -378,7 +681,7 @@ export default function App() {
   useKeyboardShortcuts({
     // The playlist dialog handles its own keys, so the shortcuts stand down
     // while it is open.
-    enabled: !loaderOpen && !shortcutHelpOpen,
+    enabled: !loaderOpen && !shortcutHelpOpen && !settingsOpen,
     playerRef,
     onNextChannel: nextChannel,
     onPreviousChannel: previousChannel,
@@ -421,6 +724,17 @@ export default function App() {
       (entries) => {
         const entry = entries[entries.length - 1]
         if (!entry) return
+
+        // A column that cannot scroll cannot hide the player. The observer's
+        // bottom margin means the sentinel sits below the threshold on a
+        // short page even though the player is entirely on screen — docking
+        // it there would hide the player for no reason.
+        const canScroll = root.scrollHeight > root.clientHeight + 1
+        if (!canScroll) {
+          setPlayerOutOfView(false)
+          return
+        }
+
         setPlayerOutOfView(!entry.isIntersecting)
       },
       // Fire once the player has genuinely scrolled past, rather than the
@@ -443,6 +757,18 @@ export default function App() {
     const match = channels.find((channel) => channel.id === lastId)
     if (match) setActiveChannel(match)
   }, [channels])
+
+  /**
+   * Select a channel when the curated content arrives and nothing is playing.
+   *
+   * The admin's featured streams load asynchronously — the shared store is a
+   * network round trip — so they often arrive after the viewer's own playlist.
+   * Without this the player would sit empty until the viewer picked something.
+   */
+  useEffect(() => {
+    if (activeChannel || channels.length === 0) return
+    setActiveChannel(channels[0])
+  }, [activeChannel, channels])
 
   // Close the mobile drawer when the viewport grows to the desktop breakpoint.
   useEffect(() => {
@@ -473,11 +799,16 @@ export default function App() {
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent shadow-glow">
             <TvIcon className="h-4 w-4 text-white" />
           </div>
-          <span className="font-display text-lg tracking-wide text-white">TV.Pro</span>
+          {/* The wordmark is dropped on the narrowest screens, where the
+              header needs the room for its controls. */}
+          <span className="hidden font-display text-lg tracking-wide text-white min-[420px]:inline">
+            TV.Pro
+          </span>
         </div>
 
         <div className="flex-1" />
 
+        {/* The two views of the main stage. */}
         {channels.length > 0 && (
           <span className="hidden text-xs text-slate-500 sm:inline">
             {channels.length} channels
@@ -489,6 +820,15 @@ export default function App() {
           </span>
         )}
 
+        {/* The endpoint the requests are routed through. */}
+        <ProxySwitcher
+          endpoints={proxyEndpoints}
+          activeId={activeProxyId}
+          playlistProxyId={playlistProxyId}
+          onActiveChange={changeActiveProxy}
+        />
+
+        {/* Whether the proxy is used at all. */}
         <button
           type="button"
           onClick={() => changeProxyMode(proxyMode === 'proxy' ? 'auto' : 'proxy')}
@@ -540,6 +880,16 @@ export default function App() {
           className="icon-btn hidden sm:inline-flex"
         >
           <Keyboard className="h-5 w-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="Open settings"
+          title="Settings"
+          className="icon-btn hidden sm:inline-flex"
+        >
+          <Settings className="h-5 w-5" />
         </button>
 
         <button
@@ -685,6 +1035,7 @@ export default function App() {
                   channel={activeChannel}
                   onError={handlePlaybackError}
                   proxyMode={proxyMode}
+                  proxyBase={activeProxyBase}
                   onProxyModeChange={changeProxyMode}
                   onLiveChange={setIsLiveStream}
                   onPiPChange={setPiPActive}
@@ -706,6 +1057,18 @@ export default function App() {
                   keeps moving while the player is docked, which is what lets
                   the observer notice when the player scrolls away. */}
               <div ref={playerSentinelRef} aria-hidden="true" className="h-px w-full" />
+
+              {/* The guide sits below the sentinel, so adding it never moves
+                  the sentinel relative to the player. */}
+              {activePlaylistEpgUrl && (
+                <EpgPanel
+                  channel={activeChannel}
+                  nowNext={epgNowNext}
+                  isLoading={epg.isLoading}
+                  error={epg.error}
+                  hidden={miniActive}
+                />
+              )}
 
               {/* Theater mode hides the channel header, so the way out lives
                   here instead — the `T` key and Escape also work. */}
@@ -789,15 +1152,33 @@ export default function App() {
       <PlaylistLoader
         open={loaderOpen}
         playlists={playlists}
+        activePlaylistId={activePlaylistId}
+        proxyEndpoints={proxyEndpoints}
         isLoading={isLoading}
         error={playlistError}
         proxyMode={proxyMode}
+        activeProxyLabel={activeProxy?.label}
         onProxyModeChange={changeProxyMode}
         onClose={() => setLoaderOpen(false)}
         onLoadUrl={loadFromUrl}
         onLoadFile={loadFromFile}
         onLoadDemo={loadDemo}
         onRemovePlaylist={removeSavedPlaylist}
+        onRenamePlaylist={renameSavedPlaylist}
+        onRefreshPlaylist={refreshPlaylist}
+        onChangePlaylistEpg={changePlaylistEpg}
+        onChangePlaylistProxy={changeSavedPlaylistProxy}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        endpoints={proxyEndpoints}
+        activeId={activeProxyId}
+        playlistProxyId={playlistProxyId}
+        onClose={() => setSettingsOpen(false)}
+        onEndpointsChange={applyProxyEndpoints}
+        onActiveChange={changeActiveProxy}
+        onPlaylistProxyChange={pinCurrentPlaylist}
       />
 
       <ShortcutHelp open={shortcutHelpOpen} onClose={() => setShortcutHelpOpen(false)} />

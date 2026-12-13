@@ -36,7 +36,90 @@ export interface PlaylistSource {
   url: string
   /** Epoch ms of last successful load. */
   addedAt: number
+  /**
+   * The proxy endpoint this playlist prefers.
+   *
+   * When set, the playlist's streams are routed through that endpoint
+   * instead of the globally active one. `null` means "follow the global
+   * selection".
+   */
+  proxyId: string | null
+  /**
+   * The XMLTV guide URL for this playlist.
+   *
+   * Optional — most playlists never have one. Added after the first release,
+   * so entries written by an older build simply do not have it.
+   */
+  epgUrl?: string
+  /**
+   * Epoch ms of the last successful *playlist* refresh.
+   *
+   * Distinct from `addedAt`, which is when the entry was first added and is
+   * deliberately preserved across refreshes.
+   */
+  lastLoadedAt?: number
 }
+
+/** A single programme from an XMLTV guide. */
+export interface EpgProgramme {
+  /** The `channel` attribute of the `<programme>` element — the XMLTV channel id. */
+  channelId: string
+  /** The programme title, entity-decoded. */
+  title: string
+  /** The programme subtitle, entity-decoded. Empty when the guide has none. */
+  subtitle: string
+  /** The programme description, entity-decoded. Empty when the guide has none. */
+  description: string
+  /** The programme category, entity-decoded. Empty when the guide has none. */
+  category: string
+  /** Start time, epoch ms. */
+  start: number
+  /** Stop time, epoch ms. */
+  stop: number
+  /** The start timestamp as the guide wrote it, e.g. `20261213120000 +0000`. */
+  startRaw: string
+  /** The stop timestamp as the guide wrote it. */
+  stopRaw: string
+}
+
+/** A channel declared in an XMLTV guide. */
+export interface EpgChannel {
+  /** The `id` attribute of the `<channel>` element. */
+  id: string
+  /** The channel's display name, entity-decoded. */
+  name: string
+}
+
+/** The outcome of parsing an XMLTV guide. */
+export interface ParsedEpg {
+  /** Every programme, in document order. */
+  programmes: EpgProgramme[]
+  /** Every channel declared in the guide, keyed by its raw id. */
+  channels: Map<string, EpgChannel>
+  /** Number of `<programme>` elements encountered, including ones we skipped. */
+  totalEntries: number
+  /** Non-fatal problems encountered while parsing. */
+  warnings: string[]
+}
+
+/**
+ * The guide entry for one channel: what is on now and what follows.
+ *
+ * `isGap` is true when `now` has not started yet — the guide has a hole where
+ * the programme should be, so the panel labels it "Coming up" rather than
+ * claiming something is playing.
+ */
+export interface EpgNowNext {
+  /** The programme airing right now, or the one about to start. */
+  now: EpgProgramme | null
+  /** The programme that follows the one on now. */
+  next: EpgProgramme | null
+  /** True when `now` has not started yet — the guide has a gap. */
+  isGap: boolean
+}
+
+/** Lifecycle of an EPG fetch and parse. */
+export type EpgStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 /** Lifecycle of a playlist fetch. */
 export type PlaylistStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -86,6 +169,41 @@ export const PROXY_MODE_LABELS: Record<ProxyMode, string> = {
   auto: 'Auto',
   proxy: 'Force Proxy',
   direct: 'Direct',
+}
+
+/**
+ * A CORS proxy the app can route requests through.
+ *
+ * The app ships with two — the deployed Cloudflare Worker and a local Node
+ * proxy — but the user can add, edit and remove their own from the settings
+ * modal.
+ */
+export interface ProxyEndpoint {
+  /** Stable identifier, used to reference the endpoint from a playlist. */
+  id: string
+  /** Display name, e.g. "Cloud Proxy". */
+  label: string
+  /**
+   * The proxy base URL.
+   *
+   * The target is appended as a `?url=` query parameter, so the base should
+   * be the proxy's root (e.g. `https://play.dipraj-mitra123.workers.dev`).
+   */
+  url: string
+  /** Short note shown under the endpoint in the settings list. */
+  description: string
+}
+
+/**
+ * The persisted proxy configuration.
+ *
+ * `activeId` names the endpoint used when a playlist does not pick its own.
+ */
+export interface ProxySettings {
+  /** Every configured endpoint, in display order. */
+  endpoints: ProxyEndpoint[]
+  /** The id of the globally selected endpoint. */
+  activeId: string
 }
 
 /**
