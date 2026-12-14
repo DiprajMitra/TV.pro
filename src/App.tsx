@@ -251,6 +251,18 @@ export default function App() {
   const autoSports = useSportsPlaylist(true)
 
   /**
+   * Whether the channel catalogue is still on its way.
+   *
+   * The sidebar says so rather than showing an empty list, because an empty
+   * list and a list that has not arrived look the same from the outside and
+   * only one of them is a problem.
+   */
+  const isCatalogueLoading =
+    autoSports.isLoading ||
+    adminContent.isLoading ||
+    sportsPlaylistChannels.isLoading
+
+  /**
    * Why a published playlist could not be loaded, if one could not.
    *
    * A curated playlist that fails is silent otherwise: the sidebar is simply
@@ -1366,6 +1378,7 @@ export default function App() {
               progress={streamStatus.progress}
               hideOffline={hideOffline}
               loadError={curatedLoadError}
+              isLoading={isCatalogueLoading}
               recentChannels={recentChannels}
               asListbox={!isNarrow || view !== 'channels'}
               onSearchChange={setSearchQuery}

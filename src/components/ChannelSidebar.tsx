@@ -30,6 +30,15 @@ interface ChannelSidebarProps {
    * down" look identical otherwise.
    */
   loadError?: string | null
+  /**
+   * True while the channel catalogue is being fetched.
+   *
+   * Without it the empty list reads as "there are no channels" — which is
+   * what the viewer sees for the second or two the catalogue takes to
+   * arrive. Saying so is the difference between a page that looks broken
+   * and a page that looks busy.
+   */
+  isLoading?: boolean
   /** The recently watched channels, newest first. */
   recentChannels: Channel[]
   /**
@@ -69,6 +78,7 @@ export function ChannelSidebar({
   progress,
   hideOffline,
   loadError,
+  isLoading,
   recentChannels,
   asListbox = true,
   onSearchChange,
@@ -332,6 +342,14 @@ export function ChannelSidebar({
               <>
                 <Star className="h-8 w-8 text-slate-700" />
                 <p className="text-sm text-slate-500">No channels match your filters.</p>
+              </>
+            ) : isLoading ? (
+              <>
+                <Loader2 className="h-8 w-8 animate-spin text-accent" />
+                <p className="text-sm text-slate-400">Loading the sports catalogue…</p>
+                <p className="text-xs text-slate-600">
+                  Five hundred channels on their way.
+                </p>
               </>
             ) : (
               <>
