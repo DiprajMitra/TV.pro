@@ -244,6 +244,13 @@ function escapeRegExp(text: string): string {
  * The channel's name is compared against each rule in turn, and the first
  * rule whose words are all present wins.
  *
+ * A rule is skipped when the name already says a competition that the rule
+ * contradicts. "Eurosport Champions League UK" carries the country suffix
+ * that the UK rule is keyed on, but it names the Champions League outright,
+ * and a country rule may not override a name that is more specific than it
+ * is. The UK rule is for the old "Eurosport 1 UK" slots, which said nothing
+ * about what they showed.
+ *
  * @param name The channel's name.
  * @returns The rule, or undefined when none matched.
  */
@@ -252,10 +259,17 @@ function ruleFor(name: string): CompetitionRule | undefined {
 
   const lower = name.toLowerCase()
 
+  // What the name says outright, which a rule may not contradict.
+  const stated = competitionOf(name)
+
   for (const rule of RULES) {
-    if (rule.words.every((word) => hasWord(lower, word))) {
-      return rule
-    }
+    if (!rule.words.every((word) => hasWord(lower, word))) continue
+
+    // A rule that names the competition the name already states is in
+    // agreement, not in conflict.
+    if (stated && !rule.competitions.includes(stated)) continue
+
+    return rule
   }
 
   return undefined

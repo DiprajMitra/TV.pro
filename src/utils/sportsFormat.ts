@@ -196,6 +196,12 @@ export function matchCompetition(match: SportsMatch): string {
  * The channels that carry nothing are left out — a channel that says nothing
  * about its competition is not evidence that it carries this one.
  *
+ * The channels whose *own* competition is this one come first. A channel
+ * that merely carries the competition alongside another one is a second
+ * choice, and a viewer picking a shortcut for a Premier League fixture
+ * should see the Premier League channel at the top rather than whichever
+ * one the playlist happened to list first.
+ *
  * @param match    The match.
  * @param channels Every channel the viewer can watch.
  * @returns The channels that carry the match's competition.
@@ -204,7 +210,15 @@ export function channelsForMatch(match: SportsMatch, channels: Channel[]): Chann
   const competition = matchCompetition(match)
   if (!competition) return []
 
-  return channels.filter((channel) => channelCarries(channel, competition))
+  const carrying = channels.filter((channel) => channelCarries(channel, competition))
+
+  return carrying.sort((a, b) => {
+    const aOwn = channelCompetition(a) === competition ? 0 : 1
+    const bOwn = channelCompetition(b) === competition ? 0 : 1
+
+    if (aOwn !== bOwn) return aOwn - bOwn
+    return a.name.localeCompare(b.name)
+  })
 }
 
 /**

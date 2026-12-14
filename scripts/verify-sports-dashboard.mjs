@@ -378,6 +378,10 @@ http://example.com/2.m3u8
 http://example.com/3.m3u8
 #EXTINF:-1 tvg-id="s.5" tvg-logo="https://example.com/6.png" group-title="Sports",Eurosport Champions League
 http://example.com/6.m3u8
+#EXTINF:-1 tvg-id="s.6" tvg-logo="https://example.com/7.png" group-title="Sports",Eurosport Champions League UK
+http://example.com/7.m3u8
+#EXTINF:-1 tvg-id="s.7" tvg-logo="https://example.com/8.png" group-title="Sports",beIN Sports 5
+http://example.com/8.m3u8
 #EXTINF:-1 tvg-id="s.4" tvg-logo="https://example.com/4.png" group-title="News;Sports",Eurosport News
 http://example.com/4.m3u8
 #EXTINF:-1 tvg-id="n.1" tvg-logo="https://example.com/5.png" group-title="News",Sky News
@@ -571,7 +575,10 @@ async function main() {
       'the Champions League fixture does not offer another competition',
       championsRow !== undefined &&
         !championsRow.channels.some(
-          (label) => label.includes('Sky Sports Premier League') || label.includes('Bayern'),
+          (label) =>
+            label.includes('Sky Sports Premier League') ||
+            label.includes('Bayern') ||
+            label.includes('Real Madrid TV'),
         ),
       championsRow ? championsRow.channels.join(', ') : 'no Champions League fixture',
     )
@@ -584,10 +591,33 @@ async function main() {
       premierRow ? premierRow.channels.join(', ') : 'no Premier League fixture',
     )
     check(
-      'the other fixture does not offer the Champions League channel',
+      'the other fixture does not offer a Champions League channel',
       premierRow !== undefined &&
-        !premierRow.channels.some((label) => label.includes('Eurosport Champions League')),
+        !premierRow.channels.some((label) =>
+          /^Watch Eurosport Champions League/.test(label),
+        ),
       premierRow ? premierRow.channels.join(', ') : 'no Premier League fixture',
+    )
+
+    // A channel that carries a competition *alongside* another one comes
+    // after the channel whose own competition it is. "beIN Sports 5" carries
+    // the Premier League and the Champions League between them, so it is
+    // offered for a Champions League fixture — but the Champions League
+    // channel is offered first.
+    const championsIndex = championsRow?.channels.findIndex((label) =>
+      label.includes('Eurosport Champions League'),
+    )
+    const beinIndex = championsRow?.channels.findIndex((label) =>
+      label.includes('beIN Sports 5'),
+    )
+    check(
+      'a fixture leads with the channel whose own competition it is',
+      championsIndex !== undefined &&
+        beinIndex !== undefined &&
+        championsIndex !== -1 &&
+        beinIndex !== -1 &&
+        championsIndex < beinIndex,
+      championsRow ? championsRow.channels.join(', ') : 'no Champions League fixture',
     )
 
     // The shortcut has to actually do something. Clicking it selects the
@@ -642,10 +672,16 @@ async function main() {
       const leagueNames = await page.$$eval('[data-testid="channel-card"]', (items) =>
         items.map((item) => item.getAttribute('aria-label') ?? ''),
       )
+      // The grid holds the channels that carry the Premier League — the
+      // ones whose own competition it is, and the ones that carry it
+      // alongside another competition.
       check(
         'a league narrows the grid to the channels that carry it',
         leagueNames.length > 0 &&
-          leagueNames.every((name) => /Premier League/i.test(name)),
+          leagueNames.some((name) => /Premier League/i.test(name)) &&
+          leagueNames.every(
+            (name) => /Premier League|beIN Sports 5/i.test(name),
+          ),
         leagueNames.join(', '),
       )
 

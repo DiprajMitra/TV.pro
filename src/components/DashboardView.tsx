@@ -13,11 +13,11 @@ import {
   CHANNEL_SORT_LABELS,
   categoryCounts,
   categoryPills,
-  channelCompetition,
   channelIsInCategory,
   sortChannels,
 } from '../utils/channelSort'
 import { competitionForEspnSlug } from '../utils/competitions'
+import { channelCarries } from '../utils/sportsFormat'
 import { leaguesWithMatches } from '../utils/sportsFormat'
 import type { ChannelSort } from '../utils/channelSort'
 
@@ -123,8 +123,14 @@ export function DashboardView({
       // competition. The comparison is on the canonical competition key, so
       // a channel the admin tagged "Premier League" and a match the feed
       // calls "English Premier League" are the same competition.
+      //
+      // A channel that carries the competition *alongside* another one is
+      // kept too, because it shows the league as well — the same rule the
+      // fixture shortcuts use, so a viewer who taps a Premier League
+      // fixture and then the Premier League pill lands on the same
+      // channels either way.
       const competition = competitionForEspnSlug(leagueFilter)
-      result = result.filter((channel) => channelCompetition(channel) === competition)
+      result = result.filter((channel) => channelCarries(channel, competition))
     }
 
     if (category) {

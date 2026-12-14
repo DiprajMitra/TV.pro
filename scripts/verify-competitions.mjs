@@ -532,6 +532,27 @@ check(
   channelCompetition(channel('c3', 'Eurosport 2 Germany', 'Sports')),
 )
 
+// A curated rule may not contradict a competition the name states outright.
+// "Eurosport Champions League UK" carries the country suffix the UK rule is
+// keyed on, but it names the Champions League, and the country rule — which
+// is about the old "Eurosport 1 UK" slots — may not override it.
+check(
+  'a curated rule does not contradict the competition the name states',
+  channelCompetition(channel('c4', 'Eurosport Champions League UK', 'Sports')) ===
+    'ucl',
+  channelCompetition(channel('c4', 'Eurosport Champions League UK', 'Sports')),
+)
+check(
+  'the country rule still applies to the slot that needs it',
+  curatedCompetition('Eurosport 1 UK') === 'premier-league',
+  curatedCompetition('Eurosport 1 UK'),
+)
+check(
+  'a country rule that agrees with the name still applies',
+  curatedCompetitions('Eurosport Ekstraklasa Polska').includes('ekstraklasa'),
+  JSON.stringify(curatedCompetitions('Eurosport Ekstraklasa Polska')),
+)
+
 // Every curated rule has to point at a competition the registry knows,
 // otherwise the channel would be filed under a key that cannot be matched
 // against a match.

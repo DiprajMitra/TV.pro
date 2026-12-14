@@ -3,6 +3,7 @@ import { Radio, Server, Tv, X } from 'lucide-react'
 import type { Channel } from '../../types'
 import type { FeaturedMatchLink, SportsMatch } from '../../types/sports'
 import { formatKickoffLong, channelCarries } from '../../utils/sportsFormat'
+import { channelCompetition } from '../../utils/channelSort'
 import { competitionForEspnSlug } from '../../utils/competitions'
 import ChannelLogo from '../ChannelLogo'
 
@@ -86,9 +87,17 @@ export function MatchStreamDrawer({
     if (!match) return []
 
     const competition = competitionForEspnSlug(match.league.slug)
-    const matching = fallbackChannels.filter((channel) =>
-      channelCarries(channel, competition),
-    )
+    const matching = fallbackChannels
+      .filter((channel) => channelCarries(channel, competition))
+      // The channel whose own competition this is comes before the ones that
+      // merely carry it alongside another competition.
+      .sort((a, b) => {
+        const aOwn = channelCompetition(a) === competition ? 0 : 1
+        const bOwn = channelCompetition(b) === competition ? 0 : 1
+
+        if (aOwn !== bOwn) return aOwn - bOwn
+        return a.name.localeCompare(b.name)
+      })
     const rest = fallbackChannels.filter(
       (channel) => !channelCarries(channel, competition),
     )
