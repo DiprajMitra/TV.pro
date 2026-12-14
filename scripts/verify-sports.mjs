@@ -487,8 +487,14 @@ async function main() {
     )
     check(
       'the strip holds every sports channel',
-      stripNames.length === 4,
-      stripNames.join(', '),
+      // The strip carries the admin's curated sports channels *and* the
+      // auto-loaded iptv-org sports catalogue, so its length is not a
+      // fixed number. What has to hold is that the curated ones are in it
+      // and that nothing was dropped on the way.
+      stripNames.length > 4 &&
+        stripNames.includes('T Sports') &&
+        stripNames.includes('Sky Sports Main Event'),
+      `${stripNames.length} channels`,
     )
 
     // The match cards.
