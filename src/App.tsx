@@ -241,12 +241,14 @@ export default function App() {
    * so the iptv-org sports channels are fetched for them and narrowed to the
    * sports entries.
    *
-   * The fetch is skipped when the viewer has already chosen a playlist of
-   * their own — they made a choice, and five hundred more channels pushed in
-   * front of them would only bury it.
+   * The fetch is unconditional. A viewer who has chosen a playlist of their
+   * own still gets the sports catalogue alongside it, because the whole
+   * point of the app is the sport: the upcoming fixtures name the channels
+   * that carry them, and those channels have to be in the list for the
+   * shortcut to mean anything. The channels are namespaced, so they cannot
+   * collide with the viewer's own.
    */
-  const hasOwnPlaylist = userChannels.length > 0
-  const autoSports = useSportsPlaylist(!hasOwnPlaylist)
+  const autoSports = useSportsPlaylist(true)
 
   /**
    * Why a published playlist could not be loaded, if one could not.

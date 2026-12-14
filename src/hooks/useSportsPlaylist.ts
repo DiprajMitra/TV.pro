@@ -31,25 +31,25 @@ export interface SportsPlaylistContent {
  * channels.
  *
  * The fetch is deliberately lazy in one respect and eager in another: it does
- * not block the app, and it does not run again once it has succeeded. A
- * visitor who already has a playlist of their own does not need five
- * hundred more channels pushed in front of them, so the auto-load is skipped
- * when the viewer has chosen a playlist themselves.
+ * not block the app, and it does not run again once it has succeeded. It
+ * runs for every visitor, including one who has a playlist of their own —
+ * the sport is the point of the app, and the fixture cards name the channels
+ * that carry them.
  *
- * The whole catalogue is fetched rather than the sports category file,
- * because the two hold the same 513 sports channels and the catalogue also
- * holds every other category. The category pills on the dashboard filter
- * the grid by news, entertainment and the rest, and they need the channels
- * that only the catalogue has.
+ * The sports category file is fetched rather than the whole catalogue,
+ * because the two hold the same 513 sports channels and the sports file is
+ * a twentieth of the size. The whole catalogue is the fallback, and it is
+ * also what a viewer loads themselves when they want the other categories —
+ * news, entertainment and the rest — in the grid.
  */
 export function useSportsPlaylist(enabled: boolean): SportsPlaylistContent {
   /**
    * The cached catalogue, read once when the hook is created.
    *
-   * The playlist is the larger of the two downloads, so the cache is what
-   * keeps a reload from re-fetching it. It is read even when the auto-load
-   * is off, because the hook is mounted before the viewer has chosen a
-   * playlist and the cache would already be warm by the time it matters.
+   * The cache is what keeps a reload from re-fetching the playlist. It is
+   * read even when the auto-load is off, because the hook is mounted before
+   * the viewer has chosen a playlist and the cache would already be warm by
+   * the time it matters.
    */
   const cached = useMemo(() => loadCachedCatalogue<Channel[]>(), [])
 
@@ -81,19 +81,19 @@ export function useSportsPlaylist(enabled: boolean): SportsPlaylistContent {
       setError(null)
 
       try {
-        // The whole catalogue is fetched first, because it is the only one
-        // of the two that holds every category — the category pills filter
-        // the grid by news and entertainment as well as by sport. It goes
-        // through the proxy because the direct request would be refused by
-        // the CORS policy of some browsers.
+        // The sports category file is fetched first, because this is a
+        // sports-first app and the file is a twentieth of the size for
+        // exactly the same 513 channels. It goes through the proxy because
+        // the direct request would be refused by the CORS policy of some
+        // browsers.
         //
-        // The sports category file is the fallback: it holds the same
-        // sports channels in a fifth of the size, so a viewer who only
-        // wanted the sport still gets their lineup when the catalogue is
-        // unreachable.
+        // The whole catalogue is the fallback: it holds the same sports
+        // channels plus every other category, so a viewer who wants the
+        // news and entertainment channels as well still gets their lineup
+        // when the sports file is unreachable.
         let parsed: ReturnType<typeof parseSportsPlaylist> | null = null
 
-        for (const url of [IPTV_ORG_INDEX_URL, IPTV_ORG_SPORTS_URL]) {
+        for (const url of [IPTV_ORG_SPORTS_URL, IPTV_ORG_INDEX_URL]) {
           try {
             const { text } = await fetchPlaylistText(url, proxyMode, proxyBase)
             const result = parseSportsPlaylist(text, url)

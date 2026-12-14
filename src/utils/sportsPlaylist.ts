@@ -16,19 +16,19 @@ import { parseM3U } from './m3uParser'
  *   their `group-title`, because most sports channels are filed under a
  *   single "Sports" group.
  *
- * So the app loads the category playlist for its sports catalogue and the
- * aggregate one for the full channel list. The category file is the
- * default for the sports content, and the aggregate file is the default
- * for the playlist a viewer loads themselves.
+ * The category file is the default, because this is a sports-first app and
+ * the sports file is a twentieth of the size for exactly the same channels.
+ * The aggregate file is the fallback, and it is also offered on its own for
+ * a viewer who wants the other categories — news, entertainment and the
+ * rest — in the grid.
  */
 export const IPTV_ORG_SPORTS_URL = 'https://iptv-org.github.io/iptv/categories/sports.m3u'
 
 /**
  * The whole iptv-org catalogue.
  *
- * The default playlist for a viewer who has not chosen one: it is the only
- * file that holds every category, so the channel grid can be filtered by
- * news and entertainment as well as by sport.
+ * The fallback for the auto-loaded sports catalogue, and the default for a
+ * viewer who wants every category rather than only the sport.
  */
 export const IPTV_ORG_INDEX_URL = 'https://iptv-org.github.io/iptv/index.m3u'
 

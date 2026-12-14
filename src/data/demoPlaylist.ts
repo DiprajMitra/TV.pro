@@ -27,18 +27,19 @@ https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
 /** Public IPTV playlists commonly used as a starting point for new users. */
 export const STARTER_PLAYLISTS: { label: string; url: string }[] = [
   {
-    // The whole iptv-org catalogue. This is the default because it is the
-    // only one of the three that holds every category — the sports file
-    // holds the same 513 sports channels and nothing else, so a grid
-    // filtered by news or entertainment would come up empty.
-    label: 'IPTV-org (global aggregation)',
-    url: 'https://iptv-org.github.io/iptv/index.m3u',
-  },
-  {
-    // The sports category on its own: the same sports channels in a fifth
-    // of the size, for a viewer who only wants the sport.
+    // The sports category on its own: the same 513 sports channels in a
+    // twentieth of the size of the whole catalogue, for a viewer who only
+    // wants the sport. This is the first entry because it is what the app
+    // loads on its own.
     label: 'IPTV-org Sports',
     url: 'https://iptv-org.github.io/iptv/categories/sports.m3u',
+  },
+  {
+    // The whole iptv-org catalogue. Worth offering for a viewer who wants
+    // the other categories in the grid — news, entertainment and the rest —
+    // which the sports file does not carry.
+    label: 'IPTV-org (global aggregation)',
+    url: 'https://iptv-org.github.io/iptv/index.m3u',
   },
   {
     label: 'Mux test stream',
