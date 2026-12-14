@@ -64,13 +64,120 @@ async function freePort() {
 }
 
 /**
+ * Waits for an element to stop moving.
+ *
+ * The dashboard fills in as the feed and the playlist arrive: the fixtures
+ * appear, the league pills join the filter row, the grid grows. Each of
+ * those changes the height of the page, and an element below the fold moves
+ * with it — so Playwright's own "the element is stable" check keeps failing
+ * on a page that is behaving perfectly well.
+ *
+ * The wait is on the element's own position rather than on the page's, so
+ * it settles as soon as the layout stops changing and no longer than that.
+ */
+async function waitForStable(locator, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let previous = null
+
+  while (Date.now() < deadline) {
+    const box = await locator.boundingBox()
+    const current = box ? `${box.x},${box.y},${box.width},${box.height}` : null
+
+    if (current !== null && current === previous) return true
+
+    previous = current
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+
+  return false
+}
+
+/**
  * The stubbed scoreboard response.
  *
  * It carries one live match, one upcoming match and one finished match, so
  * every state the strip can be in has something in it.
+ *
+ * The two leagues carry *different* teams. That matters: the fixture rows are
+ * matched by team name, so a stub that gave both leagues the same fixture
+ * would make the Champions League row and the Premier League row
+ * indistinguishable, and a check that meant to prove "this fixture offers the
+ * channel for its own competition" would pass or fail by accident.
  */
 function scoreboardFor(leagueSlug) {
   const isChampions = leagueSlug === 'uefa.champions'
+
+  // The live fixture belongs to the Premier League, the upcoming one to the
+  // Champions League, so the two leagues never name the same teams.
+  const live = isChampions
+    ? {
+        id: '9001',
+        name: 'Arsenal at Manchester City',
+        shortName: 'ARS @ MCI',
+        home: 'Manchester City',
+        homeAbbr: 'MCI',
+        away: 'Arsenal',
+        awayAbbr: 'ARS',
+        homeScore: '2',
+        awayScore: '1',
+      }
+    : {
+        id: '4001',
+        name: 'Brighton at Newcastle United',
+        shortName: 'BHA @ NEW',
+        home: 'Newcastle United',
+        homeAbbr: 'NEW',
+        away: 'Brighton',
+        awayAbbr: 'BHA',
+        homeScore: '2',
+        awayScore: '1',
+      }
+
+  const upcoming = isChampions
+    ? {
+        id: '9002',
+        name: 'Liverpool at Real Madrid',
+        shortName: 'LIV @ RMA',
+        home: 'Real Madrid',
+        homeAbbr: 'RMA',
+        away: 'Liverpool',
+        awayAbbr: 'LIV',
+      }
+    : {
+        id: '4002',
+        name: 'Fulham at West Ham United',
+        shortName: 'FUL @ WHU',
+        home: 'West Ham United',
+        homeAbbr: 'WHU',
+        away: 'Fulham',
+        awayAbbr: 'FUL',
+      }
+
+  const finished = isChampions
+    ? {
+        id: '9003',
+        name: 'Chelsea at Tottenham',
+        shortName: 'CHE @ TOT',
+        home: 'Tottenham Hotspur',
+        homeAbbr: 'TOT',
+        away: 'Chelsea',
+        awayAbbr: 'CHE',
+        homeScore: '2',
+        awayScore: '2',
+      }
+    : {
+        id: '4003',
+        name: 'Everton at Aston Villa',
+        shortName: 'EVE @ AVL',
+        home: 'Aston Villa',
+        homeAbbr: 'AVL',
+        away: 'Everton',
+        awayAbbr: 'EVE',
+        homeScore: '2',
+        awayScore: '2',
+      }
+
+  const kickoff = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
 
   return {
     leagues: [
@@ -83,10 +190,10 @@ function scoreboardFor(leagueSlug) {
     ],
     events: [
       {
-        id: isChampions ? '9001' : '4001',
+        id: live.id,
         date: '2026-12-13T14:00Z',
-        name: 'Arsenal at Manchester City',
-        shortName: 'ARS @ MCI',
+        name: live.name,
+        shortName: live.shortName,
         status: {
           type: {
             id: '26',
@@ -106,23 +213,23 @@ function scoreboardFor(leagueSlug) {
             competitors: [
               {
                 homeAway: 'home',
-                team: { displayName: 'Manchester City', name: 'Manchester City', abbreviation: 'MCI' },
-                score: '2',
+                team: { displayName: live.home, name: live.home, abbreviation: live.homeAbbr },
+                score: live.homeScore,
               },
               {
                 homeAway: 'away',
-                team: { displayName: 'Arsenal', name: 'Arsenal', abbreviation: 'ARS' },
-                score: '1',
+                team: { displayName: live.away, name: live.away, abbreviation: live.awayAbbr },
+                score: live.awayScore,
               },
             ],
           },
         ],
       },
       {
-        id: isChampions ? '9002' : '4002',
-        date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-        name: 'Liverpool at Real Madrid',
-        shortName: 'LIV @ RMA',
+        id: upcoming.id,
+        date: kickoff,
+        name: upcoming.name,
+        shortName: upcoming.shortName,
         status: {
           type: {
             id: '1',
@@ -137,26 +244,26 @@ function scoreboardFor(leagueSlug) {
         competitions: [
           {
             id: '2',
-            date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-            startDate: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+            date: kickoff,
+            startDate: kickoff,
             competitors: [
               {
                 homeAway: 'home',
-                team: { displayName: 'Real Madrid', name: 'Real Madrid', abbreviation: 'RMA' },
+                team: { displayName: upcoming.home, name: upcoming.home, abbreviation: upcoming.homeAbbr },
               },
               {
                 homeAway: 'away',
-                team: { displayName: 'Liverpool', name: 'Liverpool', abbreviation: 'LIV' },
+                team: { displayName: upcoming.away, name: upcoming.away, abbreviation: upcoming.awayAbbr },
               },
             ],
           },
         ],
       },
       {
-        id: isChampions ? '9003' : '4003',
+        id: finished.id,
         date: '2026-12-13T11:00Z',
-        name: 'Chelsea at Tottenham',
-        shortName: 'CHE @ TOT',
+        name: finished.name,
+        shortName: finished.shortName,
         status: {
           type: {
             id: '28',
@@ -176,13 +283,13 @@ function scoreboardFor(leagueSlug) {
             competitors: [
               {
                 homeAway: 'home',
-                team: { displayName: 'Tottenham Hotspur', name: 'Tottenham Hotspur', abbreviation: 'TOT' },
-                score: '2',
+                team: { displayName: finished.home, name: finished.home, abbreviation: finished.homeAbbr },
+                score: finished.homeScore,
               },
               {
                 homeAway: 'away',
-                team: { displayName: 'Chelsea', name: 'Chelsea', abbreviation: 'CHE' },
-                score: '2',
+                team: { displayName: finished.away, name: finished.away, abbreviation: finished.awayAbbr },
+                score: finished.awayScore,
               },
             ],
           },
@@ -234,7 +341,13 @@ async function serveApp(port) {
 async function stubScoreboard(context) {
   await context.route('**/sports/soccer/*/scoreboard*', async (route) => {
     const url = new URL(route.request().url())
-    const slug = url.pathname.split('/').pop() ?? 'eng.1'
+
+    // The URL ends in `/soccer/{league}/scoreboard`, so the league is the
+    // second-to-last segment. Taking the last one would yield "scoreboard"
+    // for every league, and every league would then be served the same
+    // fixture — which would quietly defeat the per-competition checks.
+    const segments = url.pathname.split('/').filter(Boolean)
+    const slug = segments[segments.length - 2] ?? 'eng.1'
 
     await route.fulfill({
       status: 200,
@@ -249,9 +362,9 @@ async function stubScoreboard(context) {
  * Stubs the iptv-org playlists.
  *
  * Both the aggregate catalogue and the sports category file are stubbed,
- * because the app tries the catalogue first and the category file second.
- * Stubbing only one of them would let the other reach the real network,
- * which is slow and makes the result depend on the internet.
+ * because the app tries the sports category file first and the whole
+ * catalogue second. Stubbing only one of them would let the other reach the
+ * real network, which is slow and makes the result depend on the internet.
  */
 async function stubPlaylist(context, base) {
   const playlist = `#EXTM3U
@@ -263,6 +376,8 @@ http://example.com/1b.m3u8
 http://example.com/2.m3u8
 #EXTINF:-1 tvg-id="s.3" tvg-logo="https://example.com/3.png" group-title="Sports",Bayern TV
 http://example.com/3.m3u8
+#EXTINF:-1 tvg-id="s.5" tvg-logo="https://example.com/6.png" group-title="Sports",Eurosport Champions League
+http://example.com/6.m3u8
 #EXTINF:-1 tvg-id="s.4" tvg-logo="https://example.com/4.png" group-title="News;Sports",Eurosport News
 http://example.com/4.m3u8
 #EXTINF:-1 tvg-id="n.1" tvg-logo="https://example.com/5.png" group-title="News",Sky News
@@ -391,7 +506,11 @@ async function main() {
     check('the upcoming fixtures are shown', upcomingRows.length >= 1, String(upcomingRows.length))
     check(
       'a fixture names both teams',
-      upcomingRows.some((text) => text.includes('Real Madrid') && text.includes('Liverpool')),
+      upcomingRows.some(
+        (text) =>
+          (text.includes('Real Madrid') && text.includes('Liverpool')) ||
+          (text.includes('West Ham United') && text.includes('Fulham')),
+      ),
       upcomingRows.join(' | '),
     )
 
@@ -420,17 +539,71 @@ async function main() {
       upcomingRows.join(' | '),
     )
 
-    // The fixture offers the channels that carry its competition. The
-    // stubbed playlist has a La Liga channel — "Real Madrid TV" — and the
-    // fixture is a Champions League one, so the Champions League channel is
-    // the one that should be offered.
-    const upcomingChannels = await page.$$eval('[data-testid="upcoming-channel"]', (items) =>
-      items.map((item) => item.getAttribute('aria-label') ?? ''),
+    // The fixture offers the channels that carry *its* competition. The
+    // stubbed feed carries an upcoming fixture in each of two leagues, and
+    // the stubbed playlist carries a channel for each competition, so each
+    // row must offer the channel that matches its own competition — the
+    // Champions League row the Champions League channel, and the Premier
+    // League row the Premier League one.
+    const fixtureRows = await page.$$eval('[data-testid="upcoming-match"]', (rows) =>
+      rows.map((row) => ({
+        text: row.textContent ?? '',
+        channels: [...row.querySelectorAll('[data-testid="upcoming-channel"]')].map(
+          (button) => button.getAttribute('aria-label') ?? '',
+        ),
+      })),
+    )
+
+    check(
+      'every fixture offers at least one channel',
+      fixtureRows.every((row) => row.channels.length >= 1),
+      fixtureRows.map((row) => row.channels.join(',')).join(' | '),
+    )
+
+    const championsRow = fixtureRows.find((row) => row.text.includes('Real Madrid'))
+    check(
+      'the Champions League fixture offers the Champions League channel',
+      championsRow !== undefined &&
+        championsRow.channels.some((label) => label.includes('Eurosport Champions League')),
+      championsRow ? championsRow.channels.join(', ') : 'no Champions League fixture',
     )
     check(
-      'the channels carrying the fixture are offered',
-      upcomingChannels.length >= 1,
-      upcomingChannels.join(', '),
+      'the Champions League fixture does not offer another competition',
+      championsRow !== undefined &&
+        !championsRow.channels.some(
+          (label) => label.includes('Sky Sports Premier League') || label.includes('Bayern'),
+        ),
+      championsRow ? championsRow.channels.join(', ') : 'no Champions League fixture',
+    )
+
+    const premierRow = fixtureRows.find((row) => row.text.includes('West Ham United'))
+    check(
+      'the other fixture offers its own competition',
+      premierRow !== undefined &&
+        premierRow.channels.some((label) => label.includes('Sky Sports Premier League')),
+      premierRow ? premierRow.channels.join(', ') : 'no Premier League fixture',
+    )
+    check(
+      'the other fixture does not offer the Champions League channel',
+      premierRow !== undefined &&
+        !premierRow.channels.some((label) => label.includes('Eurosport Champions League')),
+      premierRow ? premierRow.channels.join(', ') : 'no Premier League fixture',
+    )
+
+    // The shortcut has to actually do something. Clicking it selects the
+    // channel, so the player shows it — a button that only looks right is
+    // worse than no button.
+    const shortcut = page.locator('[data-testid="upcoming-channel"]').first()
+    const shortcutLabel = await shortcut.getAttribute('aria-label')
+    await waitForStable(page.locator('[data-testid="upcoming-matches"]'))
+    await shortcut.click()
+    await page.waitForTimeout(1200)
+
+    const playerText = await page.locator('body').innerText()
+    check(
+      'the shortcut selects the channel it names',
+      playerText.includes((shortcutLabel ?? '').replace(/^Watch /, '')),
+      shortcutLabel ?? 'no label',
     )
 
     /* ---------------------------------------------------------------- */
@@ -457,7 +630,13 @@ async function main() {
     const beforeLeague = await page.locator('[data-testid="channel-card"]').count()
     const premierLeagueIndex = leaguePills.findIndex((pill) => /Premier League/i.test(pill))
     if (premierLeagueIndex !== -1) {
-      await page.locator('[data-testid="dashboard-league-filters"] button').nth(premierLeagueIndex).click()
+      const leagueRow = page.locator('[data-testid="dashboard-league-filters"] button')
+
+      // The row settles once the feed has finished arriving, so the pills
+      // can be clicked without the page moving underneath the pointer.
+      await waitForStable(page.locator('[data-testid="dashboard-league-filters"]'))
+
+      await leagueRow.nth(premierLeagueIndex).click()
       await page.waitForTimeout(300)
 
       const leagueNames = await page.$$eval('[data-testid="channel-card"]', (items) =>
@@ -471,7 +650,8 @@ async function main() {
       )
 
       // Putting the league back restores the grid.
-      await page.locator('[data-testid="dashboard-league-filters"] button').first().click()
+      await waitForStable(page.locator('[data-testid="dashboard-league-filters"]'))
+      await leagueRow.first().click()
       await page.waitForTimeout(300)
       const afterLeague = await page.locator('[data-testid="channel-card"]').count()
       check(
@@ -511,18 +691,23 @@ async function main() {
     // Picking a category narrows the grid.
     const beforeCategory = await page.locator('[data-testid="channel-card"]').count()
     const sportsIndex = categoryPills.findIndex((pill) => pill.startsWith('Sports'))
-    await page.locator('[data-testid="category-pills"] button').nth(sportsIndex).click()
+    const categoryRow = page.locator('[data-testid="category-pills"] button')
+
+    await waitForStable(page.locator('[data-testid="category-pills"]'))
+    await categoryRow.nth(sportsIndex).click()
     await page.waitForTimeout(300)
 
     const afterCategory = await page.locator('[data-testid="channel-card"]').count()
     check('a category narrows the grid', afterCategory <= beforeCategory, `${beforeCategory} → ${afterCategory}`)
 
     // The channel that is filed under two categories is in both.
-    await page.locator('[data-testid="category-pills"] button').nth(sportsIndex).click()
+    await waitForStable(page.locator('[data-testid="category-pills"]'))
+    await categoryRow.nth(sportsIndex).click()
     await page.waitForTimeout(200)
 
     const newsIndex = categoryPills.findIndex((pill) => pill.startsWith('News'))
-    await page.locator('[data-testid="category-pills"] button').nth(newsIndex).click()
+    await waitForStable(page.locator('[data-testid="category-pills"]'))
+    await categoryRow.nth(newsIndex).click()
     await page.waitForTimeout(300)
 
     const newsNames = await page.$$eval('[data-testid="channel-card"]', (items) =>

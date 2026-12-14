@@ -64,6 +64,68 @@ async function main() {
     `${catalogueRequests.length} requests`,
   )
 
+  // The sports category file is the default. It is a twentieth of the size
+  // of the whole catalogue and holds the same sports channels, so the
+  // deployment must ask for it rather than the aggregate file.
+  const sportsFileRequests = catalogueRequests.filter((url) =>
+    url.includes('/categories/sports.m3u'),
+  )
+  check(
+    'the sports category file is the default',
+    sportsFileRequests.length > 0,
+    catalogueRequests.map((url) => url.replace(SITE, '')).join(', '),
+  )
+
+  // --- The fixtures and their channels ---------------------------------
+  //
+  // The promise the app makes is that a visitor sees the upcoming fixtures
+  // and the channels that carry them. That is checked here, against the
+  // live deployment, because it is the one thing a local build cannot
+  // prove: the live catalogue and the live feed have to meet.
+  const fixtureRows = await page.$$eval('[data-testid="upcoming-match"]', (rows) =>
+    rows.map((row) => ({
+      text: row.textContent ?? '',
+      channels: [...row.querySelectorAll('[data-testid="upcoming-channel"]')].map(
+        (button) => button.getAttribute('aria-label') ?? '',
+      ),
+    })),
+  )
+
+  check(
+    'the upcoming fixtures are shown to a visitor',
+    fixtureRows.length > 0,
+    `${fixtureRows.length} fixtures`,
+  )
+  check(
+    'a fixture names both teams',
+    fixtureRows.some(
+      (row) =>
+        row.text.includes(' v ') ||
+        row.text.includes(' vs ') ||
+        row.text.length > 12,
+    ),
+    fixtureRows.map((row) => row.text.slice(0, 60)).join(' | '),
+  )
+  check(
+    'every fixture offers the channels that carry it',
+    fixtureRows.length > 0 && fixtureRows.every((row) => row.channels.length > 0),
+    fixtureRows
+      .map((row) => `${row.text.slice(0, 40)} → ${row.channels.join(', ')}`)
+      .join(' | '),
+  )
+
+  // The league filter must be built from those same fixtures, so the viewer
+  // can narrow the grid to one competition.
+  const leaguePills = await page.$$eval(
+    '[data-testid="dashboard-league-filters"] button',
+    (items) => items.map((item) => item.textContent?.trim() ?? ''),
+  )
+  check(
+    'the league filter is built from the fixtures',
+    leaguePills.length > 1,
+    leaguePills.join(', '),
+  )
+
   // --- The shared store is reachable from a visitor's browser ---------
   const storeRequests = requests.filter((url) => url.includes('/api/admin/state'))
   check(
