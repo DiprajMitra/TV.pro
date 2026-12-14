@@ -94,6 +94,11 @@ http://example.com/star.m3u8
 function scoreboardFor(leagueSlug) {
   const isChampions = leagueSlug === 'uefa.champions'
 
+  // The event ids are unique per league. The real feed's ids are, and the
+  // app deduplicates by id — so a stub that reused one id across every
+  // league would collapse seventeen leagues into one match.
+  const eventId = isChampions ? '9001' : `4001-${leagueSlug}`
+
   return {
     leagues: [
       {
@@ -105,7 +110,7 @@ function scoreboardFor(leagueSlug) {
     ],
     events: [
       {
-        id: isChampions ? '9001' : '4001',
+        id: eventId,
         date: '2026-12-13T14:00Z',
         name: 'Arsenal at Manchester City',
         shortName: 'ARS @ MCI',
@@ -153,7 +158,7 @@ function scoreboardFor(leagueSlug) {
         ],
       },
       {
-        id: isChampions ? '9002' : '4002',
+        id: isChampions ? '9002' : `4002-${leagueSlug}`,
         // Two hours out, so the countdown is in the "01h 59m" range.
         date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
         name: 'Liverpool at Real Madrid',
@@ -199,7 +204,7 @@ function scoreboardFor(leagueSlug) {
         ],
       },
       {
-        id: isChampions ? '9003' : '4003',
+        id: isChampions ? '9003' : `4003-${leagueSlug}`,
         date: '2026-12-13T11:00Z',
         name: 'Chelsea at Tottenham',
         shortName: 'CHE @ TOT',
@@ -306,12 +311,33 @@ async function serveApp(port) {
  * intercepted requests is exposed so the auto-refresh can be observed.
  */
 async function stubScoreboard(context) {
-  const state = { count: 0 }
+  const state = { count: 0, slugs: new Set(), fixtureDates: new Set(), fixtureRequests: 0 }
 
   await context.route('**/sports/soccer/*/scoreboard*', async (route) => {
     state.count += 1
     const url = new URL(route.request().url())
-    const slug = url.pathname.split('/').pop() ?? 'eng.1'
+    // The slug is the segment before "scoreboard".
+    const segments = url.pathname.split('/').filter(Boolean)
+    const slug = segments[segments.length - 2] ?? 'eng.1'
+    const date = url.searchParams.get('dates') ?? ''
+
+    // The slugs and the dates the app asked for are recorded, so the test
+    // can prove which competitions the feed covered and how often the
+    // future window was fetched.
+    state.slugs.add(slug)
+
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    if (date && date > today) {
+      state.fixtureRequests += 1
+      state.fixtureDates.add(date)
+
+      // A round is one pass over every slug for one date. The same
+      // (slug, date) pair asked for twice means the window was fetched
+      // twice.
+      const key = `${slug}|${date}`
+      state.fixtureRounds = state.fixtureRounds ?? new Map()
+      state.fixtureRounds.set(key, (state.fixtureRounds.get(key) ?? 0) + 1)
+    }
 
     await route.fulfill({
       status: 200,
@@ -430,9 +456,14 @@ async function main() {
     check('the dashboard lists the live matches for attaching a server', true)
 
     // Attach a server to the live match.
+    //
+    // The first live match in the list is the one the viewer will click
+    // first on the card strip, so that is the one the server is attached
+    // to. Attaching it to some other match would leave the card the
+    // viewer taps without a server.
     const liveMatchId = await page.$eval('#admin-sports-link-match', (select) => {
-      const option = Array.from(select.options).find((entry) => entry.value.includes('4001'))
-      return option ? option.value : ''
+      const options = Array.from(select.options).filter((entry) => entry.value)
+      return options.length > 0 ? options[0].value : ''
     })
     check('the live match is offered in the match list', liveMatchId !== '', liveMatchId)
 
@@ -623,6 +654,64 @@ async function main() {
       return current > before ? current : null
     })
     check('a manual refresh re-fetches the scores', after > before, `${before} → ${after}`)
+
+    /* ---------------------------------------------------------------- */
+    console.log('\nOne feed for the whole page')
+    /* ---------------------------------------------------------------- */
+
+    // The dashboard and the Sports Hub are two views of the same feed. The
+    // feed lives in a store at module level, so switching between the views
+    // does not start a new cycle — the old code threw the work away and
+    // asked for the whole schedule again on every switch.
+    const beforeSwitch = feedState.count
+
+    // The future window is fetched once per session. The counters are
+    // reset here so the switches below are measured on their own: the
+    // admin's own match picker fetches the whole window on the admin
+    // page, and that is a different thing entirely.
+    const fixtureRequestsBefore = feedState.fixtureRequests
+    const fixtureRoundsBefore = new Map(feedState.fixtureRounds ?? [])
+
+    for (let round = 0; round < 3; round += 1) {
+      await page.click('[data-testid="nav-home"]')
+      await page.waitForTimeout(400)
+      await page.click('[data-testid="nav-sports"]')
+      await page.waitForTimeout(400)
+    }
+
+    const afterSwitch = feedState.count
+    const switchCost = afterSwitch - beforeSwitch
+
+    check(
+      'switching between the views does not re-fetch the feed',
+      switchCost === 0,
+      `${beforeSwitch} → ${afterSwitch} (${switchCost} extra requests)`,
+    )
+
+    // The feed still covers the whole registry, not just the six leagues
+    // the old hand-written list named.
+    const slugs = [...feedState.slugs]
+    check(
+      'the feed asks for the registry’s competitions',
+      slugs.includes('ger.dfb_pokal') &&
+        slugs.includes('ita.coppa_italia') &&
+        slugs.includes('esp.copa_del_rey'),
+      slugs.join(', '),
+    )
+    check(
+      'the feed asks for every competition with a slug',
+      slugs.length >= 17,
+      `${slugs.length} slugs`,
+    )
+
+    // The future window is fetched once per session, so the switches above
+    // must not have re-asked for it.
+    const fixtureRequestsAfter = feedState.fixtureRequests
+    check(
+      'the future window is not re-fetched on every cycle',
+      fixtureRequestsAfter === fixtureRequestsBefore,
+      `${fixtureRequestsBefore} → ${fixtureRequestsAfter}`,
+    )
 
     /* ---------------------------------------------------------------- */
     console.log('\nShared store')

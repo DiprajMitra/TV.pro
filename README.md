@@ -31,6 +31,12 @@ carry an XMLTV programme guide.
 | `npm run verify:admin` | Build, then check the admin dashboard in headless Chromium |
 | `npm run verify:admin-curated` | Build, then check that the admin's playlists reach a visitor's sidebar |
 | `npm run verify:sports` | Build, then check the Sports Hub and the admin sports config |
+| `npm run verify:sports-dashboard` | Build, then check the sports-first dashboard |
+| `npm run verify:sports-feed` | Check the score feed's state semantics in plain Node |
+| `npm run verify:sports-playlist` | Check the sports playlist in plain Node |
+| `npm run verify:channel-sort` | Check the channel ordering in plain Node |
+| `npm run verify:player` | Build, then check the player's playback and error paths |
+| `npm run verify:stream-status` | Check the stream status probe in plain Node |
 | `npm run verify:feed` | Build, then check the app against the **real** public score feed |
 | `npm run verify:spa` | Build, then check the SPA routing rules and the deep links |
 | `npm run verify:search` | Check the channel search in plain Node |
@@ -88,12 +94,16 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── verify-sports-dashboard.mjs # The sports-first home, end to end
 │   ├── verify-servers.mjs        # The multi-server model, checked in plain Node
 │   ├── verify-sports-playlist.mjs # The iptv-org sports filter, in plain Node
+│   ├── verify-sports-feed.mjs    # The score feed's state semantics, in plain Node
 │   ├── verify-channel-sort.mjs   # The channel ordering and category pills
 │   ├── verify-competitions.mjs   # The competition registry and the curated map
 │   ├── verify-live-deployment.mjs # The live site and the live worker, over the network
 │   ├── verify-streams.mjs        # Playlist fetching + playback, end to end
+│   ├── verify-player.mjs         # The player's playback and error paths
+│   ├── verify-stream-status.mjs  # The stream status probe, in plain Node
 │   ├── verify-worker.mjs         # Cloudflare Worker, checked in plain Node
 │   ├── verify-worker-manifest.mjs # The worker's manifest handling
+│   ├── worker-test-host.mjs      # The seam that lets the worker's upstream be tested
 │   └── verify-proxy.mjs          # Proxy endpoint checks in headless Chromium
 ├── src/
 │   ├── components/
@@ -554,18 +564,37 @@ existed loads as an empty sports configuration rather than an error.
 The scores come from ESPN's public soccer scoreboard, which needs no API key
 and sends `Access-Control-Allow-Origin: *` — so the browser reads it directly.
 
-| League | Slug |
+| Competition | Slug |
 | --- | --- |
 | Premier League | `eng.1` |
 | Champions League | `uefa.champions` |
-| La Liga | `esp.1` |
-| Serie A | `ita.1` |
-| Bundesliga | `ger.1` |
 | Europa League | `uefa.europa` |
+| Conference League | `uefa.europa.conf` |
+| La Liga | `esp.1` |
+| Copa del Rey | `esp.copa_del_rey` |
+| Serie A | `ita.1` |
+| Coppa Italia | `ita.coppa_italia` |
+| Bundesliga | `ger.1` |
+| DFB-Pokal | `ger.dfb_pokal` |
+| Ligue 1 | `fra.1` |
+| Primeira Liga | `por.1` |
+| FA Cup | `eng.fa` |
+| EFL Championship | `eng.2` |
+| Scottish Premiership | `sco.1` |
+| Danish Superliga | `den.1` |
+| Libertadores | `conmebol.libertadores` |
+| Copa Sudamericana | `conmebol.sudamericana` |
 
-Every match is normalised to one shape — id, league, both teams with their
-badge, both scores, status (`LIVE` / `UPCOMING` / `FINISHED`), the minute, and
-the kickoff time.
+Two competitions are tracked by channel name only — the **Polish Ekstraklasa**
+and the **Serbian SuperLiga** — because ESPN's own league index does not cover
+either of them. They still appear in the app as long as a channel carries
+them; they simply never have a fixture card.
+
+**The list is derived, not written.** The feed's leagues come from the same
+registry the channel matching uses, so a competition the app knows about can
+never lack a slug. A hand-written list and a registry of twenty competitions
+drift apart — fourteen slugs were once never requested at all, and three were
+wrong enough to return HTTP 400.
 
 Three details the normalisation is careful about:
 
@@ -577,9 +606,24 @@ Three details the normalisation is careful about:
   feed's default is "today", which would drop an evening fixture that kicks off
   past midnight.
 
+**The window is split by how fast it changes.** Today and yesterday are polled
+every 60 seconds — a goal changes today's score, and yesterday is included
+because a match that kicked off at 23:50 is still being played at 00:10. The
+two days ahead are fetched once per session and again only when the calendar
+day rolls over: a fixture three days out changes when a club reschedules it,
+once at most, a day. Polling the future window every minute was half the
+requests for data that is almost always identical between polls.
+
 When the network blocks the feed, the fetch **falls back to the CORS proxy** —
 the same escalation the player already uses for streams, so there is one
 mental model rather than two.
+
+The store resolves that proxy base **itself, at the moment of the fetch**,
+rather than waiting for a React effect to push it in. The effect runs after
+the first render, so a store that waited for it would send its first request
+with no proxy in hand — and the fallback only exists on a request that was
+made *with* one. A viewer whose network blocks ESPN would get an empty screen
+with no second attempt.
 
 #### The player side
 
@@ -597,10 +641,27 @@ The **Sports** tab opens the hub:
   match, and beneath them the whole sports lineup for quick switching, with the
   channels in the match's own league ordered first.
 
-Scores refresh **every 60 seconds**. The refresh lives in its own hook and its
-own state, so a new score re-renders the hub and nothing else — the `<video>`
-element is never touched and playback is not interrupted. A refresh that
-supersedes an in-flight request aborts the old one.
+Scores refresh **every 60 seconds**. There is **one feed for the whole page**,
+not one per view: the dashboard and the Sports Hub both read the same shared
+store, so switching between them three times in a minute costs one refresh
+cycle rather than three. The store lives outside React and publishes through
+`useSyncExternalStore`, so a new score re-renders the scores and nothing else —
+the `<video>` element is never touched and playback is not interrupted. A
+refresh that supersedes an in-flight request aborts the old one, and a second
+manual refresh joins the request already in flight rather than starting
+another.
+
+**The clock wins over the feed's status.** A fixture whose kickoff time has
+passed is shown as finished even when the feed still calls it upcoming —
+the feed's status lags, and a countdown reading "Started" for a match that
+started an hour ago is a lie in the one place the viewer is about to make a
+decision from. A match the feed calls live stays live; a match with no
+parseable kickoff time is left alone.
+
+**Stale data is visible.** When the last successful update is more than three
+minutes old — longer than the cache's lifetime — a small amber *"Scores may be
+out of date"* badge appears beside the timestamp. The dashboard has the same
+controls the hub has: the timestamp, the badge, and a refresh button.
 
 ### Playlist manager
 The **Playlists** button opens a two-tab dialog: **Load** adds a playlist,
@@ -983,14 +1044,49 @@ followed to the end, so the manifest is read from where it actually lives.
 **It recognises a manifest by its bytes.** The content type and the URL
 extension both lie often enough — a PHP script returning a manifest as
 `text/html`, a manifest served from `/live/2/` — that the first bytes of the
-body are the ground truth. The worker reads 64 bytes of a *clone* of the
-response and looks for `#EXTM3U`; the original body streams through untouched,
-so a large video segment costs no extra memory.
+body are the ground truth. The worker reads the first chunk of the response and
+looks for `#EXTM3U`; the rest of the body streams through untouched, so a
+large video segment costs no extra memory.
 
 **It rewrites segments against the final URL.** A manifest reached through a
 redirect has relative segments relative to *where it ends up*, not to where it
 was asked for. Resolving them against the requested URL sends every segment to
 the wrong host.
+
+**It sets cache headers.** Without them Cloudflare's edge caches nothing and
+every visitor pays the full origin round trip.
+
+| Response | `Cache-Control` |
+| --- | --- |
+| A rewritten `.m3u8` manifest | `public, max-age=30` |
+| A segment (`.ts`, `.m4s`, `.aac`) | `public, max-age=31536000, immutable` |
+| An `.mp4` | `public, max-age=60` |
+| Anything else | `public, max-age=60` |
+| The admin state | `no-store` |
+
+A manifest is short-lived because a live one changes; a segment never changes
+under the same name, so it is immutable for a year; the admin state must not
+be cached between the admin's write and the next read. Every response also
+carries `Vary: Origin` alongside the CORS headers, so a CDN does not serve
+one origin's CORS headers to another.
+
+**It refuses private targets.** The worker is an open proxy, so it checks the
+target before touching the network: only `http` and `https` are allowed, and
+loopback, link-local (`169.254.0.0/16`), the private ranges (`10/8`, `172.16/12`,
+`192.168/16`) and any host ending in `.local`, `.internal`, `.localhost` or
+`.home.arpa` are refused with a `400` — the upstream is never called. The
+blocklist lives in the code rather than relying on the edge, because the
+worker is portable and the explicit defence travels with it.
+
+**It bounds the manifest read.** `await response.text()` on a manifest is
+unbounded — a hostile or broken upstream can stream gigabytes into the
+worker's memory. The read is capped at 2 MB and a manifest past that is
+refused with a `502`.
+
+**It is rate-limited at the edge, not in code.** A KV-backed limiter would
+cost a write per segment — more than the abuse it prevents — and segment
+requests have to be unlimited for playback to work. The rate limit is a
+Cloudflare dashboard setting, not a code path.
 
 Deploy it:
 
