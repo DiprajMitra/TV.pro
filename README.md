@@ -8,6 +8,26 @@ XMLTV programme guide.
 A hidden **admin dashboard** at `/admin` curates playlists and standalone match
 links for every visitor of the player.
 
+## The Android app
+
+The same product, ported to a native app — Jetpack Compose, Media3 ExoPlayer
+and the same shared store, so the admin's curated playlists reach the phone
+without any setup and without an account.
+
+```bash
+cd android
+./build.sh assembleDebug      # app/build/outputs/apk/debug/app-debug.apk
+./build.sh testDebugUnitTest  # the unit tests
+./build.sh assembleRelease    # app/build/outputs/apk/release/app-release.apk
+```
+
+The two ports share their data, so the rules that had to stay identical are
+the storage keys, the channel ids, the competition keys and the proxy
+wrapping. [`android/README.md`](android/README.md) explains each of them and
+documents the one deliberate difference: the web app picks a channel as soon
+as the catalogue loads, while the app only *selects* it and starts the player
+when the viewer asks.
+
 ## Getting started
 
 ```bash
@@ -173,6 +193,14 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── index.css                 # Tailwind layers + component classes
 │   ├── main.tsx
 │   └── router.tsx                # Pathname routing + the admin session
+├── android/                     # The native port — see android/README.md
+│   ├── build.sh                  # The build entry point
+│   └── app/src/main/java/tv/pro/player/
+│       ├── MainActivity.kt       # The one activity
+│       ├── model/                # Channel, SportsMatch, AdminState
+│       ├── data/                 # The M3U parser, the search, the feed
+│       ├── net/                  # The shared OkHttp client, the proxy rules
+│       └── ui/                   # The screen tree, the components, the palette
 └── README.md
 ```
 

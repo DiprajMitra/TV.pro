@@ -1,0 +1,16 @@
+# The Gradle build
+.gradle/
+.kotlin/
+build/
+local.properties
+
+# The Android Studio and IntelliJ files
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# The signing material never lives in the repository
+*.keystore
+*.jks

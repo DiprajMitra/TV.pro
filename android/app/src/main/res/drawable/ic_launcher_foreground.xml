@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The launcher icon's foreground: a television set with the brand's green
+    screen. Drawn as a vector so it stays sharp on every density, and sized
+    to the adaptive-icon safe zone.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- The screen -->
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M32,38h44a4,4 0 0 1 4,4v24a4,4 0 0 1 -4,4h-44a4,4 0 0 1 -4,-4v-24a4,4 0 0 1 4,-4z" />
+
+    <!-- The inner bezel -->
+    <path
+        android:fillColor="#0B0F19"
+        android:pathData="M36,44h36v16h-36z" />
+
+    <!-- The aerial -->
+    <path
+        android:strokeColor="#F1F5F9"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M48,36L38,26M60,36L70,26" />
+
+    <!-- The stand -->
+    <path
+        android:fillColor="#F1F5F9"
+        android:pathData="M50,70h8v8h-8zM40,78h28a2,2 0 0 1 0,4h-28a2,2 0 0 1 0,-4z" />
+</vector>

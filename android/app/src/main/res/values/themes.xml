@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        The splash background is the app's own ink colour, so the launch does
+        not flash white before the Compose theme takes over.
+    -->
+    <style name="Theme.TVPro" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink_950</item>
+        <item name="android:statusBarColor">@color/ink_950</item>
+        <item name="android:navigationBarColor">@color/ink_950</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app's palette, matching the web dashboard exactly. -->
+    <color name="ink_950">#FF0B0F19</color>
+    <color name="ink_900">#FF131A2A</color>
+</resources>
