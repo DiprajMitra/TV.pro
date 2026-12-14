@@ -336,16 +336,23 @@ iptv-org publishes **both** an aggregate catalogue and a per-category file:
 
 | File | Size | What it holds |
 | --- | --- | --- |
+| `categories/sports.m3u` | ~127 KB | The 513 sports channels on their own |
 | `index.m3u` | ~2.6 MB | Every category — around 11,400 entries |
-| `categories/sports.m3u` | ~127 KB | The same 513 sports channels on their own |
 
-The **aggregate** file is the one the app loads first, because it is the only
-one that holds every category — the category pills filter the grid by news and
-entertainment as well as by sport, and the sports file would leave those pills
-empty. The sports file is the fallback for a viewer who only wants the sport,
-and it is a fifth of the size.
+The **sports category file is the default**, because this is a sports-first
+app and the file is a twentieth of the size for exactly the same 513 sports
+channels. The aggregate file is the fallback: it holds the same sports
+channels plus every other category, so a viewer who wants the news and
+entertainment channels as well still gets their lineup when the sports file
+is unreachable. It is also offered on its own in the starter playlists.
 
-The sports channels are found by filtering the aggregate file by its
+The catalogue is loaded **for every visitor**, including one who has a
+playlist of their own. The sport is the point of the app: the upcoming
+fixtures name the channels that carry them, and those channels have to be in
+the list for the shortcut to mean anything. The auto-loaded channels are
+namespaced, so they cannot collide with the viewer's own.
+
+The sports channels are found by filtering the playlist by its
 `group-title`. Two details the filter is careful about:
 
 - A channel filed under **several** categories — "News;Sports" — is kept, and
@@ -355,12 +362,12 @@ The sports channels are found by filtering the aggregate file by its
   than a video one, and a card offering a stream the player cannot open is
   worse than no card.
 
-The playlist arrives through the CORS proxy, because the file is around 2.6 MB
-and fetching all of it on a visitor's phone to show five hundred sports
-channels is wasteful.
+The playlist arrives through the CORS proxy when the proxy mode asks for it,
+because the aggregate file is around 2.6 MB and fetching all of it on a
+visitor's phone to show five hundred sports channels is wasteful.
 
 The catalogue is **cached** in `localStorage` for a day, so a reload does not
-download 2.6 MB again. The cache is what makes the auto-load feel instant on
+download the file again. The cache is what makes the auto-load feel instant on
 the second visit.
 
 ### Multi-server channels
