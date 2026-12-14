@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { SportsFeed, SportsMatch } from '../types/sports'
-import { fetchScores, groupMatches } from '../utils/sportsApi'
-import { SPORTS_LEAGUES } from '../types/sports'
-import { clearCachedScores, loadCachedScores, saveCachedScores } from '../utils/sportsCache'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { SportsMatch } from '../types/sports'
+import { groupMatches } from '../utils/sportsApi'
+import {
+  getFeedSnapshot,
+  refreshFeed,
+  setFeedProxyBase,
+  subscribeFeed,
+} from '../utils/sportsFeedStore'
 
 /**
  * How often the live scores are refreshed.
@@ -35,12 +39,26 @@ export interface SportsState {
   warnings: string[]
   /** Epoch ms of the last successful fetch. */
   lastUpdatedAt: number | null
+  /**
+   * True when the scores on screen are older than the cache's lifetime.
+   *
+   * The feed refreshes once a minute, so this is only ever true when the
+   * refresh has failed or the tab has been asleep. It is what the hub uses
+   * to warn the viewer that the numbers may not be current.
+   */
+  isStale: boolean
   /** Re-fetches the scores now. */
   refresh: () => void
 }
 
 /**
  * Loads the live scores and keeps them fresh.
+ *
+ * The scores live in a shared store rather than in this hook, because two
+ * views show them — the dashboard and the Sports Hub — and each owning a
+ * copy meant that switching between them threw the work away and started a
+ * fresh cycle of requests. The store is one per page; this hook is a
+ * subscriber to it.
  *
  * The refresh happens on a timer rather than on a render, and it only ever
  * replaces the matches in state — it never touches the video player. A
@@ -53,124 +71,17 @@ export interface SportsState {
  * goal does. Ticking them together would re-render the whole hub once a
  * minute for no reason.
  *
- * @param leagues   The leagues to follow. Defaults to the hub's own list.
  * @param proxyBase The CORS proxy used when the direct fetch is blocked.
  */
-export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsState {
-  /**
-   * The cached matches, read once when the hook is created.
-   *
-   * The cache is what makes a reload bearable: the feed costs twenty-four
-   * requests across six leagues and four days, and a visitor who reloads
-   * the page should see the cards immediately rather than a spinner.
-   */
-  const cached = useMemo(() => loadCachedScores<SportsMatch[]>(), [])
+export function useSports(proxyBase?: string): SportsState {
+  const snapshot = useSyncExternalStore(subscribeFeed, getFeedSnapshot, getFeedSnapshot)
 
-  const [matches, setMatches] = useState<SportsMatch[]>(cached ?? [])
-  const [status, setStatus] = useState<SportsStatus>(cached ? 'ready' : 'idle')
-  const [error, setError] = useState<string | null>(null)
-  const [warnings, setWarnings] = useState<string[]>([])
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
-
-  /**
-   * The abort controller of the request in flight.
-   *
-   * It is held in a ref so the timer callback can abort it when the hook
-   * unmounts or a refresh supersedes it — a request that lands after the
-   * component is gone would set state on a dead component.
-   */
-  const inFlightRef = useRef<AbortController | null>(null)
-
-  /**
-   * Whether the hook has fetched at least once.
-   *
-   * The refresh timer only starts once there is something to refresh, so a
-   * hook that is never looked at does not keep hitting the API.
-   */
-  const hasFetchedRef = useRef(false)
-
-  /**
-   * How many matches are on screen.
-   *
-   * The count is held in a ref rather than read from state, because the
-   * fetch callback needs it to decide whether a failure should clear the
-   * view — and a callback that depends on the match count is a callback
-   * that changes whenever the matches change. That change re-ran the
-   * effect that starts the fetch, so the feed was requested again, and
-   * again, and again: a refetch loop that also re-rendered the whole
-   * dashboard on every pass.
-   */
-  const matchCountRef = useRef(matches.length)
-
-  /** Fetches the scores. */
-  const load = useCallback(async () => {
-    // A refresh that supersedes an in-flight request cancels the old one.
-    inFlightRef.current?.abort()
-    const controller = new AbortController()
-    inFlightRef.current = controller
-
-    // The first load shows a spinner; a later one refreshes in place, so the
-    // cards on screen do not flicker.
-    setStatus((current) => (hasFetchedRef.current ? current : 'loading'))
-
-    try {
-      const feed: SportsFeed = await fetchScores(leagues, controller.signal, proxyBase)
-
-      // The request was superseded or the hook unmounted — the result is
-      // not wanted.
-      if (controller.signal.aborted) return
-
-      setMatches(feed.matches)
-      matchCountRef.current = feed.matches.length
-      setWarnings(feed.warnings)
-      setError(feed.warnings.length > 0 ? feed.warnings.join(' · ') : null)
-      setStatus('ready')
-      setLastUpdatedAt(Date.now())
-      hasFetchedRef.current = true
-
-      // The scores are cached so the next load of the page starts with
-      // them on screen instead of a spinner.
-      saveCachedScores(feed.matches)
-    } catch {
-      if (controller.signal.aborted) return
-
-      // A failed fetch that leaves the cached matches on screen is a much
-      // better outcome than an empty hub, so the cache is kept and the
-      // error is reported alongside it.
-      if (matchCountRef.current === 0) {
-        setStatus('error')
-        setError('Could not reach the scores feed.')
-      } else {
-        setError('Could not refresh the scores — showing the last known ones.')
-      }
-    } finally {
-      if (inFlightRef.current === controller) inFlightRef.current = null
-    }
-  }, [leagues, proxyBase])
-
-  // The first fetch, and any refresh after it.
+  // The proxy base can change while the app is running — the admin may
+  // point it at a different worker — so it is pushed into the store rather
+  // than captured by the fetch.
   useEffect(() => {
-    void load()
-
-    return () => {
-      inFlightRef.current?.abort()
-    }
-  }, [load])
-
-  // The sixty-second refresh timer.
-  //
-  // The timer is only started once the first fetch has produced something:
-  // an interval that fires before there is anything to refresh is a request
-  // nobody is waiting for.
-  useEffect(() => {
-    if (status !== 'ready') return
-
-    const timer = window.setInterval(() => {
-      void load()
-    }, SCORES_REFRESH_MS)
-
-    return () => window.clearInterval(timer)
-  }, [status, load])
+    setFeedProxyBase(proxyBase)
+  }, [proxyBase])
 
   /**
    * The grouped matches.
@@ -178,26 +89,43 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
    * The grouping is a pure function of the match list, so it is memoised on
    * the list itself rather than recomputed on every render.
    */
-  const grouped = useMemo(() => groupMatches(matches), [matches])
+  const grouped = useMemo(() => groupMatches(snapshot.matches), [snapshot.matches])
 
   /** Re-fetches the scores now. */
   const refresh = useCallback(() => {
-    // The cache is dropped first, so a refresh really does go to the feed
-    // rather than serving what was already stored.
-    clearCachedScores()
-    void load()
-  }, [load])
+    refreshFeed()
+  }, [])
 
   return {
-    matches,
+    matches: snapshot.matches,
     live: grouped.live,
     upcoming: grouped.upcoming,
     completed: grouped.completed,
-    isLoading: status === 'loading',
-    isRefreshing: status === 'loading' && hasFetchedRef.current,
-    error,
-    warnings,
-    lastUpdatedAt,
+    isLoading: snapshot.isLoading,
+    isRefreshing: snapshot.isRefreshing,
+    error: snapshot.error,
+    warnings: snapshot.warnings,
+    lastUpdatedAt: snapshot.lastUpdatedAt,
+    isStale: snapshot.isStale || isOlderThan(snapshot.lastUpdatedAt, SCORES_STALE_MS),
     refresh,
   }
+}
+
+/**
+ * How old the scores may be before they are called stale.
+ *
+ * Three minutes is twice the refresh cadence: long enough that a single
+ * slow refresh does not make the hub look broken, short enough that a feed
+ * which has genuinely stopped is flagged promptly.
+ */
+const SCORES_STALE_MS = 3 * 60 * 1000
+
+/**
+ * Whether a timestamp is older than a given age.
+ *
+ * A missing timestamp is not stale — there is nothing to be stale about.
+ */
+function isOlderThan(timestamp: number | null, age: number): boolean {
+  if (timestamp === null) return false
+  return Date.now() - timestamp > age
 }

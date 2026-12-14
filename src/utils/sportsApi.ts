@@ -344,6 +344,59 @@ export function feedDates(now: Date = new Date()): string[] {
 }
 
 /**
+ * The dates whose contents change minute by minute.
+ *
+ * Yesterday and today: a goal changes today's score, and a match that
+ * kicked off at 23:50 is still being played at 00:10 — the feed's day
+ * window is calendar-based rather than rolling, so yesterday has to be
+ * asked for or the late kick-off is missed.
+ *
+ * These are polled every cycle.
+ */
+export function liveDates(now: Date = new Date()): string[] {
+  return [-1, 0].map((offset) =>
+    feedDate(
+      new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset),
+      ),
+    ),
+  )
+}
+
+/**
+ * The dates whose contents change at most once a day.
+ *
+ * Tomorrow and the day after: a fixture moves when a club reschedules it,
+ * which happens once, at most, a day. Polling the future window every
+ * minute is half the requests for data that is almost always identical
+ * between polls.
+ *
+ * These are fetched once per session, and again when the calendar day
+ * rolls over.
+ */
+export function fixtureDates(now: Date = new Date()): string[] {
+  return [1, UPCOMING_WINDOW_DAYS].map((offset) =>
+    feedDate(
+      new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset),
+      ),
+    ),
+  )
+}
+
+/**
+ * The day the fixture window was last fetched for.
+ *
+ * The future window only has to be fetched again when the calendar day
+ * turns over — that is the only thing that changes what "tomorrow" means.
+ */
+export function fixtureDay(now: Date = new Date()): string {
+  return feedDate(
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())),
+  )
+}
+
+/**
  * Fetches one league's scoreboard.
  *
  * The feed is fetched directly first. It sends `Access-Control-Allow-Origin:
@@ -432,14 +485,14 @@ async function fetchLeague(
  * @param signal    An abort signal, so the caller can stop an in-flight fetch.
  * @param proxyBase The CORS proxy to fall back to when the direct fetch is
  *                  blocked. Empty means "no fallback".
+ * @param dates     The dates to ask for. Defaults to the whole window.
  */
 export async function fetchScores(
   leagues: SportsLeague[] = SPORTS_LEAGUES,
   signal?: AbortSignal,
   proxyBase?: string,
+  dates: string[] = feedDates(),
 ): Promise<SportsFeed> {
-  const dates = feedDates()
-
   const results = await Promise.all(
     leagues.flatMap((league) =>
       dates.map((date) =>
@@ -472,6 +525,41 @@ export async function fetchScores(
   return {
     matches,
     leagues,
+    warnings,
+  }
+}
+
+/**
+ * Merges two feeds into one.
+ *
+ * The live window and the fixture window are fetched separately — one
+ * changes every minute, the other once a day — but the viewer sees one
+ * list. The same event can appear in both windows when a match runs past
+ * midnight, and the freshest copy is the one that wins: the live copy
+ * carries the running score, the future copy only the kickoff time.
+ *
+ * @param primary   The feed whose copies win.
+ * @param secondary The feed whose copies fill the gaps.
+ * @returns The merged feed.
+ */
+export function mergeFeeds(primary: SportsFeed, secondary: SportsFeed): SportsFeed {
+  const seen = new Set<string>()
+  const matches: SportsMatch[] = []
+
+  for (const match of [...primary.matches, ...secondary.matches]) {
+    if (seen.has(match.id)) continue
+    seen.add(match.id)
+    matches.push(match)
+  }
+
+  const warnings = [...primary.warnings]
+  for (const warning of secondary.warnings) {
+    if (!warnings.includes(warning)) warnings.push(warning)
+  }
+
+  return {
+    matches,
+    leagues: primary.leagues.length > 0 ? primary.leagues : secondary.leagues,
     warnings,
   }
 }

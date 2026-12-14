@@ -45,7 +45,7 @@ interface CacheEntry<T> {
 }
 
 /** Reads a cache entry, or null when there is none or it has expired. */
-function readEntry<T>(key: string, ttl: number): T | null {
+function readEntry<T>(key: string, ttl: number): CacheEntry<T> | null {
   if (typeof window === 'undefined') return null
 
   try {
@@ -57,7 +57,7 @@ function readEntry<T>(key: string, ttl: number): T | null {
 
     if (Date.now() - entry.savedAt > ttl) return null
 
-    return entry.value
+    return entry
   } catch {
     return null
   }
@@ -81,7 +81,23 @@ function writeEntry<T>(key: string, value: T): void {
  * @returns The cached matches, or null when there is no usable cache.
  */
 export function loadCachedScores<T>(): T | null {
-  return readEntry<T>(SCORES_KEY, SCORES_TTL_MS)
+  return readEntry<T>(SCORES_KEY, SCORES_TTL_MS)?.value ?? null
+}
+
+/**
+ * The cached scores together with the moment they were written.
+ *
+ * The timestamp matters: a visitor who opens the app onto a warm cache is
+ * looking at scores that were current when they were written, and the
+ * interface has to be able to say how old they are rather than presenting
+ * them as live.
+ *
+ * @returns The cached matches and when they were saved, or null.
+ */
+export function loadCachedScoresEntry<T>(): { value: T; savedAt: number } | null {
+  const entry = readEntry<T>(SCORES_KEY, SCORES_TTL_MS)
+  if (!entry) return null
+  return { value: entry.value, savedAt: entry.savedAt }
 }
 
 /**
@@ -97,7 +113,7 @@ export function saveCachedScores<T>(matches: T): void {
  * @returns The cached channels, or null when there is no usable cache.
  */
 export function loadCachedCatalogue<T>(): T | null {
-  return readEntry<T>(CATALOGUE_KEY, CATALOGUE_TTL_MS)
+  return readEntry<T>(CATALOGUE_KEY, CATALOGUE_TTL_MS)?.value ?? null
 }
 
 /**

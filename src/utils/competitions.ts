@@ -16,6 +16,8 @@
  * "the La Liga channel" are the same thing to the app.
  */
 
+import type { SportsLeague } from '../types/sports'
+
 /**
  * A competition the app tracks.
  */
@@ -168,7 +170,7 @@ export const COMPETITIONS: Competition[] = [
     name: 'FA Cup',
     shortName: 'FA Cup',
     abbreviation: 'FAC',
-    espnSlug: 'eng.fa_cup',
+    espnSlug: 'eng.fa',
     order: 7,
     aliases: ['fa cup', 'the fa cup', 'fa cup hd'],
   },
@@ -222,7 +224,10 @@ export const COMPETITIONS: Competition[] = [
     name: 'Polish Ekstraklasa',
     shortName: 'Ekstraklasa',
     abbreviation: 'EKL',
-    espnSlug: 'pol.1',
+    // ESPN does not cover the Polish league at all — its own league index
+    // (220 competitions) has no slug for it — so this competition is
+    // matched by channel name only.
+    espnSlug: '',
     order: 13,
     aliases: ['ekstraklasa', 'polish ekstraklasa'],
   },
@@ -276,7 +281,9 @@ export const COMPETITIONS: Competition[] = [
     name: 'Serbian SuperLiga',
     shortName: 'SuperLiga',
     abbreviation: 'SRB',
-    espnSlug: 'srb.1',
+    // ESPN does not cover the Serbian league either, so this one is matched
+    // by channel name only.
+    espnSlug: '',
     order: 19,
     aliases: ['serbian superliga', 'mozartsbet superliga', 'super liga'],
   },
@@ -373,9 +380,8 @@ const CLUB_COMPETITIONS: Array<[string, string]> = [
 
   // Serie A
   ['juventus', 'serie-a'],
-  ['inter', 'serie-a'],
   ['ac milan', 'serie-a'],
-  ['milan', 'serie-a'],
+  ['inter milan', 'serie-a'],
   ['napoli', 'serie-a'],
   ['roma', 'serie-a'],
   ['lazio', 'serie-a'],
@@ -441,6 +447,23 @@ export function competitionOf(text: string): string {
 }
 
 /**
+ * Clubs whose bare name collides with something else.
+ *
+ * "Inter" is an MLS club when it is followed by a city, and "Milan" is a
+ * shopping channel when it is followed by a word that has nothing to do
+ * with football. Both are common enough in real playlists to be worth
+ * handling, and both are handled by requiring the bare word to stand
+ * alone or to name the channel outright.
+ *
+ * These are checked before the general list, because the general list
+ * matches the bare word anywhere in the name.
+ */
+const EXACT_CLUB_COMPETITIONS: Array<[string, string]> = [
+  ['inter', 'serie-a'],
+  ['milan', 'serie-a'],
+]
+
+/**
  * The competition a club's channel stands for.
  *
  * @param text The channel name.
@@ -450,6 +473,17 @@ export function competitionOfClub(text: string): string {
   if (!text) return ''
 
   const lower = text.toLowerCase()
+
+  for (const [club, key] of EXACT_CLUB_COMPETITIONS) {
+    // The bare word has to stand alone, or name the channel outright with
+    // one of the suffixes a broadcaster adds. "Inter Miami" and "Milan
+    // Fashion" fail both tests, so they are not clubs.
+    const pattern = new RegExp(
+      `^${escapeRegExp(club)}(\\s+(tv|channel|hd|f1|4k))?$`,
+      'u',
+    )
+    if (pattern.test(lower.trim())) return key
+  }
 
   for (const [club, key] of CLUB_COMPETITIONS) {
     if (includesWord(lower, club)) return key
@@ -486,6 +520,32 @@ export function competitionByKey(key: string): Competition | undefined {
  */
 export function competitionsInOrder(): Competition[] {
   return [...COMPETITIONS].sort((a, b) => a.order - b.order)
+}
+
+/**
+ * The competitions the score feed is asked for.
+ *
+ * Derived from the registry rather than hand-written, because a hand-written
+ * list and a registry of twenty competitions drift apart: fourteen of the
+ * registry's slugs were never requested, so a competition the app knew about
+ * — the DFB-Pokal, the Copa del Rey, the Libertadores — could never have a
+ * fixture card, and the curated map went on offering channels for
+ * competitions whose fixtures did not exist.
+ *
+ * A competition with no slug is still tracked; it is matched by channel name
+ * only, which is how it already works.
+ *
+ * @returns The leagues to ask the feed for, in the viewer's order.
+ */
+export function feedLeagues(): SportsLeague[] {
+  return COMPETITIONS.filter((competition) => competition.espnSlug)
+    .sort((a, b) => a.order - b.order)
+    .map((competition) => ({
+      slug: competition.espnSlug,
+      name: competition.name,
+      shortName: competition.shortName,
+      abbreviation: competition.abbreviation,
+    }))
 }
 
 /**
