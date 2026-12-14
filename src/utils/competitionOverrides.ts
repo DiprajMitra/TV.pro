@@ -84,6 +84,17 @@ const RULES: CompetitionRule[] = [
   // the name. The United Kingdom's linear Eurosport channels closed in
   // February 2025 and were replaced by TNT Sports, but the archived names
   // still turn up in older playlists.
+  //
+  // The local spellings come first. A channel is named after the country it
+  // is broadcast *in*, and that country writes its own name on it:
+  // "Eurosport 2 Italia", "Eurosport 1 Portogallo", "Eurosport España".
+  // The English spellings below are the second line of defence, for the
+  // playlists that use them.
+  { words: ['eurosport', 'italia'], competitions: ['serie-a', 'coppa-italia'] },
+  { words: ['eurosport', 'portogallo'], competitions: ['primeira-liga'] },
+  { words: ['eurosport', 'españa'], competitions: ['la-liga', 'copa-del-rey'] },
+  { words: ['eurosport', 'espana'], competitions: ['la-liga', 'copa-del-rey'] },
+  { words: ['eurosport', 'deutschland'], competitions: ['bundesliga', 'dfb-pokal'] },
   { words: ['eurosport', 'germany'], competitions: ['bundesliga', 'dfb-pokal'] },
   { words: ['eurosport', 'italy'], competitions: ['serie-a', 'coppa-italia'] },
   { words: ['eurosport', 'polska', '3'], competitions: [] },
@@ -251,6 +262,13 @@ function escapeRegExp(text: string): string {
  * is. The UK rule is for the old "Eurosport 1 UK" slots, which said nothing
  * about what they showed.
  *
+ * A rule that contradicts the name *ends* the search rather than being
+ * skipped, and so does a rule that deliberately carries nothing. Both are
+ * deliberate statements: the first says "this channel is not that", the
+ * second says "this channel carries no football worth filing". Letting the
+ * search continue past either would let a broad later rule claim a channel
+ * that a specific earlier rule had already ruled on.
+ *
  * @param name The channel's name.
  * @returns The rule, or undefined when none matched.
  */
@@ -267,7 +285,7 @@ function ruleFor(name: string): CompetitionRule | undefined {
 
     // A rule that names the competition the name already states is in
     // agreement, not in conflict.
-    if (stated && !rule.competitions.includes(stated)) continue
+    if (stated && !rule.competitions.includes(stated)) return undefined
 
     return rule
   }

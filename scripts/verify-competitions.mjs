@@ -608,5 +608,101 @@ check(
   }),
 )
 
+// ---------------------------------------------------------------------
+console.log('\nThe admin’s tag bounds the channel')
+// ---------------------------------------------------------------------
+
+// A tag is the only deliberate statement anybody has made about what the
+// channel is for, so it bounds the channel absolutely. The curated map may
+// not widen it.
+
+check(
+  'a tagged channel is not offered for another competition',
+  !channelCarries(
+    channel('t1', 'beIN Sports 2', 'Sports', { 'sports-league': 'bundesliga' }),
+    'la-liga',
+  ),
+  'the tag says Bundesliga, so La Liga is out',
+)
+check(
+  'a tagged channel is offered for its own competition',
+  channelCarries(
+    channel('t2', 'beIN Sports 2', 'Sports', { 'sports-league': 'bundesliga' }),
+    'bundesliga',
+  ),
+)
+check(
+  'an untagged channel still carries its second competition',
+  channelCarries(channel('t3', 'beIN Sports 2', 'Sports'), 'la-liga'),
+  'the curated list is kept when there is no tag',
+)
+check(
+  'an untagged channel still carries its own competition',
+  channelCarries(channel('t4', 'beIN Sports 5', 'Sports'), 'premier-league'),
+)
+check(
+  'an untagged channel carries the Champions League alongside',
+  channelCarries(channel('t5', 'beIN Sports 5', 'Sports'), 'ucl'),
+  'beIN Sports 5 splits the Premier League and the Champions League',
+)
+check(
+  'a tagged channel with an unknown competition carries nothing',
+  channelCarries(
+    channel('t6', 'Some Channel', 'Sports', { 'sports-league': 'Not A League' }),
+    'premier-league',
+  ) === false,
+)
+check(
+  'a channel with no tag carries nothing it was not given',
+  !channelCarries(channel('t7', 'Sky Cinema 1', 'Movies'), 'la-liga'),
+)
+
+// ---------------------------------------------------------------------
+console.log('\nLocal country names')
+// ---------------------------------------------------------------------
+
+check(
+  'the Italian spelling is matched',
+  curatedCompetitions('Eurosport 2 Italia').includes('serie-a'),
+  curatedCompetitions('Eurosport 2 Italia').join(','),
+)
+check(
+  'the Portuguese spelling is matched',
+  curatedCompetitions('Eurosport 1 Portogallo').includes('primeira-liga'),
+  curatedCompetitions('Eurosport 1 Portogallo').join(','),
+)
+check(
+  'the Spanish spelling is matched',
+  curatedCompetitions('Eurosport España').includes('la-liga'),
+  curatedCompetitions('Eurosport España').join(','),
+)
+check(
+  'the Spanish spelling without the tilde is matched',
+  curatedCompetitions('Eurosport Espana').includes('la-liga'),
+  curatedCompetitions('Eurosport Espana').join(','),
+)
+check(
+  'the German spelling is matched',
+  curatedCompetitions('Eurosport 2 Deutschland').includes('bundesliga'),
+  curatedCompetitions('Eurosport 2 Deutschland').join(','),
+)
+check(
+  'the English spellings still work',
+  curatedCompetitions('Eurosport 2 Italy').includes('serie-a') &&
+    curatedCompetitions('Eurosport 2 Germany').includes('bundesliga'),
+)
+
+// ---------------------------------------------------------------------
+console.log('\nClubs whose name collides')
+// ---------------------------------------------------------------------
+
+check('Inter Miami is not an Italian club', competitionOfClub('Inter Miami') === '')
+check('Milan Fashion is not an Italian club', competitionOfClub('Milan Fashion') === '')
+check('Inter TV is an Italian club', competitionOfClub('Inter TV') === 'serie-a')
+check('Inter alone is an Italian club', competitionOfClub('Inter') === 'serie-a')
+check('Milan alone is an Italian club', competitionOfClub('Milan') === 'serie-a')
+check('AC Milan is an Italian club', competitionOfClub('AC Milan TV') === 'serie-a')
+check('Inter Milan is an Italian club', competitionOfClub('Inter Milan') === 'serie-a')
+
 console.log(`\n${passed} passed, ${failed} failed.`)
 if (failed > 0) process.exit(1)

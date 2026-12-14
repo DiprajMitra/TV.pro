@@ -39,7 +39,7 @@ import {
 import { looksLikePlaylist, parseM3U } from '../../utils/m3uParser'
 import { fetchPlaylistText } from '../../utils/proxy'
 import { fetchScores } from '../../utils/sportsApi'
-import { SPORTS_LEAGUES } from '../../types/sports'
+import { feedLeagues } from '../../utils/competitions'
 import { sportsConfigOf } from '../../utils/sportsStorage'
 import { signOutAdmin } from '../../router'
 import AdminStatsCards from './AdminStatsCards'
@@ -113,7 +113,7 @@ export function AdminDashboard({ proxyBase, onSignOut }: AdminDashboardProps) {
   const loadMatches = useCallback(async () => {
     setMatchesLoading(true)
     try {
-      const feed = await fetchScores(SPORTS_LEAGUES, undefined, proxyBase)
+      const feed = await fetchScores(feedLeagues(), undefined, proxyBase)
       setLiveMatches(feed.matches)
     } finally {
       setMatchesLoading(false)
