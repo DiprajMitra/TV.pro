@@ -38,6 +38,8 @@ carry an XMLTV programme guide.
 | `npm run verify:worker` | Check the Cloudflare Worker in plain Node |
 | `npm run verify:xmltv` | Check the XMLTV parser in plain Node |
 | `npm run verify:latency` | Check the live-edge math in plain Node |
+| `npm run verify:competitions` | Check the competition registry and the curated regional map |
+| `npm run verify:deployment` | Check the **live** site and the **live** worker over the network |
 | `npm run live:serve` | Serve a synthetic live HLS stream on port 8788 |
 
 ### Environment variables
@@ -87,6 +89,8 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── verify-servers.mjs        # The multi-server model, checked in plain Node
 │   ├── verify-sports-playlist.mjs # The iptv-org sports filter, in plain Node
 │   ├── verify-channel-sort.mjs   # The channel ordering and category pills
+│   ├── verify-competitions.mjs   # The competition registry and the curated map
+│   ├── verify-live-deployment.mjs # The live site and the live worker, over the network
 │   ├── verify-streams.mjs        # Playlist fetching + playback, end to end
 │   ├── verify-worker.mjs         # Cloudflare Worker, checked in plain Node
 │   ├── verify-worker-manifest.mjs # The worker's manifest handling
@@ -106,7 +110,8 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   │   │   ├── MatchCard.tsx        # One match: teams, score, live minute, countdown
 │   │   │   ├── MatchStreamDrawer.tsx # The stream selector for a match
 │   │   │   ├── SportsChannelStrip.tsx # The horizontal row of sports channels
-│   │   │   └── SportsHub.tsx        # The Sports view: strips, filters, match groups
+│   │   │   ├── SportsHub.tsx        # The Sports view: strips, filters, match groups
+│   │   │   └── UpcomingMatches.tsx  # The upcoming fixtures, with channel shortcuts
 │   │   ├── CategoryPills.tsx     # The horizontal category strip + favourites
 │   │   ├── ChannelCardGrid.tsx   # The dense grid of channel artwork
 │   │   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
@@ -139,11 +144,14 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── utils/
 │   │   ├── adminStorage.ts       # The admin data layer: local + shared store
 │   │   ├── channelSort.ts        # The channel ordering and the category pills
+│   │   ├── competitionOverrides.ts # The curated regional map: slot → competition
+│   │   ├── competitions.ts       # The canonical registry both sides are mapped onto
 │   │   ├── epgSource.ts          # Guide fetching + gzip detection
 │   │   ├── liveLatency.ts        # Live-edge threshold and label math
 │   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser + the multi-server merge
 │   │   ├── proxy.ts              # Proxy URL building, unwrapping, playlist fetch
 │   │   ├── sportsApi.ts          # ESPN scoreboard fetch + match normalisation
+│   │   ├── sportsCache.ts        # localStorage cache for both network feeds
 │   │   ├── sportsFormat.ts       # Countdown, kickoff and score formatting
 │   │   ├── sportsPlaylist.ts     # The iptv-org sports catalogue filter
 │   │   ├── sportsStorage.ts      # The sports data layer (pure, Node-importable)
@@ -189,6 +197,32 @@ The pills are built from the leagues that actually answered, with the number of
 matches in each. A pill that leads to an empty grid is a dead end, so it is not
 offered.
 
+Choosing a league **narrows the channel grid** to the channels that carry it.
+That works because the league on the pill and the league on the channel are
+both mapped onto the same canonical key — see
+[why the matches and the channels can meet](#why-the-matches-and-the-channels-can-meet).
+Choosing **All** restores the grid.
+
+#### The upcoming fixtures
+
+The strip leads with whatever is on *now*, which is the right lead for a viewer
+who wants to watch something. But a viewer who opens a sports app on a Tuesday
+afternoon wants to know what is on the weekend — so the fixtures that have not
+kicked off yet are also listed, soonest first.
+
+Each fixture is a **row** rather than a card, because the list is long and a
+row holds the same information in a third of the height. It carries:
+
+- the competition's abbreviation and a live **countdown** to the kickoff
+- both teams, with a crest where the feed has one
+- the kickoff time in the viewer's own timezone
+- **shortcuts to the channels that carry it** — up to three, so the viewer can
+  go from "La Liga on Saturday" straight to the channel that shows it
+
+The countdown is a timer to the kickoff, never a score. A fixture that has not
+been played has no score, and showing `0 - 0` would be a claim about a game
+that has not happened.
+
 #### The channel grid
 
 The channels below are shown as a dense grid of artwork rather than a list of
@@ -210,16 +244,74 @@ The **Sort** control offers four orders:
 | **A – Z** | Alphabetical, ignoring case |
 | **Most servers** | The channels with the most backup servers first |
 
-A channel's competition is read from three places, in order: the admin's
-`sports-league` tag, then the group name, then **the channel's own name** —
-because the iptv-org catalogue files every sports channel under a group of
-"Sports" and names the competition in the channel itself ("Sky Sports Premier
-League", "Eurosport Bundesliga").
+A channel's competition is read from five places, in order:
 
-And when the channel is named after a **club** rather than a competition
-("Bayern TV", "Real Madrid TV"), the club stands for the competition it plays
-in. The club is matched on word boundaries, so "Bayern" matches "Bayern TV" and
+| Where | What it gives |
+| --- | --- |
+| The admin's `sports-league` tag | The one deliberate statement about the channel, so it always wins |
+| The group name | A provider that files a channel under "La Liga" is telling us what it carries |
+| The channel's own name | "Sky Sports Premier League", "beIN Sports 2 La Liga", "Eurosport Bundesliga" |
+| The club the channel is named after | "Bayern TV" stands for the Bundesliga, "Real Madrid TV" for La Liga |
+| The curated regional map | "Eurosport 2 Germany" stands for the Bundesliga |
+
+The club is matched on word boundaries, so "Bayern" matches "Bayern TV" and
 "FC Bayern München" but not "Bayernsberg Sport".
+
+#### Why the curated regional map exists
+
+iptv-org publishes **no league metadata at all** — not in the playlist, not in
+its API. Its channels are named after the *slot* rather than the competition,
+so "beIN Sports 2" and "Eurosport 2" say nothing about what they carry, and
+which competition occupies a given slot depends on the country the channel is
+broadcast in. "Eurosport 2" carries the Premier League in Poland and the
+Bundesliga in Germany.
+
+A global slot-to-competition map would therefore be *factually wrong*, so the
+map is regional: it is keyed by the words in the channel's name — the brand
+and the country — and it is maintained by hand. Every entry was checked
+against the broadcaster's own rights documentation rather than against the slot
+number, because several slots are the opposite of what they look like:
+
+- The Premier League in the Arab world is on beIN Sports 1, 2, 4 **and** 5 at
+  once, because the rights package covers all 380 matches and four channels
+  carry them between them.
+- Serie A and the Bundesliga are not on beIN at all — Serie A in the Arab world
+  is on stc and the Bundesliga on MBC Shahid.
+- Eleven Sports is Polish only. It never had an African operation, and the
+  Portuguese one became DAZN in 2024. It does **not** carry the Premier League
+  in Poland — CANAL+ holds all 380 matches.
+- Polsat Sport carries the Europa League and the Conference League. The
+  Premier League and the Ekstraklasa are both CANAL+ in Poland.
+- Prima Sport is Romanian, not Italian. Serie A in Italy is on DAZN and Sky.
+- Max Sport is Bulgarian; the Brazilian brand of the same name is different.
+- T Sports is Bangladeshi, not Turkish.
+
+A rule carries a **list** of competitions rather than one, because a
+broadcaster splits one competition across several slots *and* several
+competitions across one slot. The first entry is the channel's own
+competition — which is what the sort uses — and the rest are what it also
+carries. So a beIN Sports 2 channel is offered for a Premier League match
+*and* for a La Liga match.
+
+The map is a floor, not a ceiling. The admin's own tag still beats everything
+in it, because a deliberate statement from the person running the app outranks
+a general rule.
+
+On the live catalogue the grid can therefore be sorted by league and the
+Champions League channels come first — the Arena Premium channels, beIN
+Sports 6, the Digi Sport and Prima Sport slots — followed by the Premier
+League, Serie A, La Liga and the Bundesliga.
+
+#### Why the matches and the channels can meet
+
+The score feed calls the Premier League `eng.1` and a channel says "Premier
+League". Nothing joins those two, so both sides are mapped onto one
+**canonical key** — `premier-league` — and the key is what everything
+downstream compares. That is what lets a match card offer the channels that
+carry it, and what lets the league pill narrow the grid.
+
+A channel that says nothing about its competition is never evidence that it
+carries a given one, so an unfiled channel is not offered for a match.
 
 #### The category pills
 
@@ -240,13 +332,21 @@ size, because that is where the live matches are.
 The app loads the [iptv-org](https://github.com/iptv-org/iptv) catalogue
 automatically and keeps only its sports channels.
 
-iptv-org publishes **one aggregate playlist** rather than one file per
-category — `https://iptv-org.github.io/iptv/index.m3u` is the whole catalogue,
-and the per-category paths that older guides pointed at now answer 404. So the
-sports channels are found by filtering the aggregate file by its
-`group-title`.
+iptv-org publishes **both** an aggregate catalogue and a per-category file:
 
-Two details the filter is careful about:
+| File | Size | What it holds |
+| --- | --- | --- |
+| `index.m3u` | ~2.6 MB | Every category — around 11,400 entries |
+| `categories/sports.m3u` | ~127 KB | The same 513 sports channels on their own |
+
+The **aggregate** file is the one the app loads first, because it is the only
+one that holds every category — the category pills filter the grid by news and
+entertainment as well as by sport, and the sports file would leave those pills
+empty. The sports file is the fallback for a viewer who only wants the sport,
+and it is a fifth of the size.
+
+The sports channels are found by filtering the aggregate file by its
+`group-title`. Two details the filter is careful about:
 
 - A channel filed under **several** categories — "News;Sports" — is kept, and
   it is filed under *each* of them.
@@ -258,6 +358,10 @@ Two details the filter is careful about:
 The playlist arrives through the CORS proxy, because the file is around 2.6 MB
 and fetching all of it on a visitor's phone to show five hundred sports
 channels is wasteful.
+
+The catalogue is **cached** in `localStorage` for a day, so a reload does not
+download 2.6 MB again. The cache is what makes the auto-load feel instant on
+the second visit.
 
 ### Multi-server channels
 
@@ -992,6 +1096,8 @@ npm run verify:worker-manifest  # just the worker's manifest handling
 npm run verify:m3u          # just the M3U parser, in plain Node
 npm run verify:xmltv        # just the XMLTV parser, in plain Node
 npm run verify:latency      # just the live-edge math
+npm run verify:competitions # just the competition registry and the curated map
+npm run verify:deployment   # the live site and the live worker, over the network
 ```
 
 `npm run verify` drives a headless Chromium through the whole app: the
@@ -1073,6 +1179,42 @@ in the channel's own name is found, that a club name stands for its
 competition, that the club is matched on word boundaries, that the categories
 are split rather than offered as one unreadable pill, and that the caller's
 list is never reordered in place.
+
+`npm run verify:competitions` checks the shared vocabulary that lets the
+matches and the channels meet: that the registry's keys and ESPN slugs are
+unique, that a competition is matched on word boundaries and whatever case it
+is written in, that a club stands for its competition, that the admin's tag
+beats the group, the name, the club and the curated map, and that the match
+and the channel agree even when the admin spelled the tag differently from
+the feed.
+
+It also checks the **curated regional map** against the broadcasters' own
+rights documentation rather than against the slot numbers: that "Eurosport 2
+in Germany" is the Bundesliga and "Eurosport 2 in Italy" is Serie A, that the
+country rule beats the brand rule, that a slot number is not confused with a
+resolution ("beIN Sports 2 (1080p)" is slot two), that the Premier League is
+on beIN Sports 1, 2, 4 and 5 rather than slot one alone, that Eleven Sports
+does not carry the Premier League and Polsat carries the Europa League, and
+that every rule names a competition the registry knows.
+
+`npm run verify:deployment` checks the **live** site and the **live** worker
+over the network, rather than a local build: that the site loads and renders,
+that the scores feed and the channel catalogue are requested, that the shared
+store is reached from a visitor's browser, that a wrong password does not
+unlock the dashboard and the right one does, that the proxy serves a manifest
+with the right content type, and that the shared store returns a dataset. It
+is deliberately separate from the stubbed suites, because a failure here means
+the *deployment* is wrong — a stale bundle, a missing build variable — not
+that the code is wrong.
+
+The URLs and the admin password can be overridden:
+
+```bash
+SITE_URL=https://tv-pro.pages.dev \
+WORKER_URL=https://tv-pro.dipraj-mitra123.workers.dev \
+ADMIN_PASSWORD=your-password \
+  npm run verify:deployment
+```
 
 `npm run verify:feed` points the browser at the **real** public feed. It is
 deliberately separate from the stubbed suite, because a failure here means the
@@ -1255,4 +1397,50 @@ Both variables are baked into the bundle at build time:
 A stale build is the usual cause of a symptom that the source no longer has —
 an error message the code was fixed to remove, still being shown to a visitor.
 When that happens, redeploy; the source is not the thing that is running.
+
+### The live deployment
+
+| What | Where |
+| --- | --- |
+| The site | https://tv-pro.pages.dev |
+| The worker (proxy + shared store) | https://tv-pro.dipraj-mitra123.workers.dev |
+| The admin dashboard | https://tv-pro.pages.dev/admin |
+
+The admin password is a **build variable**, not a runtime one. It is baked
+into the bundle, so changing it means rebuilding and redeploying the site —
+and it is readable by anyone who opens the bundle's source. That is the
+trade-off of a client-side gate, and it is the right trade for a dashboard
+whose only secret is "who may publish the playlist". The shared store's
+**write** token is a different matter: it lives on the Worker as a secret and
+never reaches the browser.
+
+The Worker holds one secret, set with `wrangler secret put` so it never appears
+in the source or in the build:
+
+| Secret | What it is |
+| --- | --- |
+| `ADMIN_TOKEN` | The bearer token the browser sends when it writes to the shared store |
+
+`ADMIN_KV` is the namespace the shared dataset lives in. The dataset is under
+the `admin:state` key.
+
+The admin **password** is not a Worker secret — the Worker never checks it.
+The gate is entirely in the browser, against the value baked into the bundle
+at build time. (A `VITE_ADMIN_PASSWORD` secret may exist on the Worker from
+an earlier setup; nothing reads it, and it can be removed.)
+
+### Checking a deployment
+
+`npm run verify:deployment` drives a headless Chromium against the **live**
+URLs and asserts that the deployment — not just the source — is right: that
+the site loads and renders, that the scores feed and the channel catalogue
+are requested, that the shared store is reached from a visitor's browser, that
+a wrong password does not unlock the dashboard and the right one does, that
+the proxy serves a manifest with the right content type, and that the shared
+store returns a dataset.
+
+It is separate from the stubbed suites on purpose. A failure there means the
+*deployment* is wrong — a stale bundle, a missing build variable, a dropped
+secret — not that the code is wrong.
+
 

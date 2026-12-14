@@ -30,6 +30,7 @@
     "verify:streams": "npm run build && node scripts/verify-streams.mjs",
     "verify:xmltv": "node scripts/verify-xmltv.mjs",
     "verify:latency": "node scripts/verify-live-latency.mjs",
+    "verify:deployment": "node scripts/verify-live-deployment.mjs",
     "live:serve": "node scripts/live-server.mjs"
   },
   "dependencies": {
