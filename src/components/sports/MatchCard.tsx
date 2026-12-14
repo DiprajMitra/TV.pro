@@ -3,6 +3,7 @@ import { CalendarClock, MapPin, Play, Radio, Tv } from 'lucide-react'
 import type { SportsMatch } from '../../types/sports'
 import {
   countdownFor,
+  effectiveStatus,
   formatKickoff,
   formatKickoffLong,
   formatScore,
@@ -31,18 +32,27 @@ export function MatchCard({ match, serverCount, onSelect }: MatchCardProps) {
   // A tick that forces a re-render once a second, so the countdown moves.
   const [, setTick] = useState(0)
 
+  /*
+    The status the card shows, judged by the clock as well as by the feed.
+    A fixture whose kickoff has passed is shown as finished even when the
+    feed still calls it upcoming — the feed's status lags, and a countdown
+    reading "Started" for a match that started an hour ago is a lie in the
+    one place the viewer is about to make a decision from.
+  */
+  const status = effectiveStatus(match)
+
   useEffect(() => {
     // Only an upcoming match has a countdown worth ticking for.
-    if (match.status !== 'UPCOMING') return
+    if (status !== 'UPCOMING') return
 
     const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000)
     return () => window.clearInterval(timer)
-  }, [match.status])
+  }, [status])
 
   const countdown = countdownFor(match)
   const score = formatScore(match)
-  const isLive = match.status === 'LIVE'
-  const isFinished = match.status === 'FINISHED'
+  const isLive = status === 'LIVE'
+  const isFinished = status === 'FINISHED'
 
   return (
     <button
@@ -50,7 +60,7 @@ export function MatchCard({ match, serverCount, onSelect }: MatchCardProps) {
       onClick={() => onSelect(match)}
       data-testid="match-card"
       data-match-id={match.id}
-      data-match-status={match.status}
+      data-match-status={status}
       aria-label={`${match.homeTeam.name} versus ${match.awayTeam.name}${
         isLive ? ', live now' : ''
       }`}

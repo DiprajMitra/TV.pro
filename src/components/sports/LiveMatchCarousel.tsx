@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Radio } from 'lucide-react'
 import type { SportsMatch } from '../../types/sports'
-import { countdownFor, formatKickoff, formatScore } from '../../utils/sportsFormat'
+import { countdownFor, effectiveStatus, formatKickoff, formatScore } from '../../utils/sportsFormat'
 
 interface LiveMatchCarouselProps {
   /** The matches to show, live ones first. */
   matches: SportsMatch[]
   /** Called when a match is picked. */
   onSelect: (match: SportsMatch) => void
+  /**
+   * True while the feed is loading and there is nothing to show yet.
+   *
+   * An empty strip reads as "there is nothing on" when it actually means
+   * "the feed has not answered". A skeleton says which one it is.
+   */
+  loading?: boolean
 }
 
 /**
@@ -26,6 +33,7 @@ interface LiveMatchCarouselProps {
 export function LiveMatchCarousel({
   matches,
   onSelect,
+  loading = false,
 }: LiveMatchCarouselProps) {
   const trackRef = useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
@@ -61,7 +69,38 @@ export function LiveMatchCarousel({
     track.scrollBy({ left: direction * step, behavior: 'smooth' })
   }, [])
 
-  if (matches.length === 0) return null
+  if (matches.length === 0) {
+    // Nothing to show yet. While the feed is loading, a skeleton holds the
+    // space the cards will take — an empty strip reads as "there is
+    // nothing on", which is a different thing entirely.
+    if (!loading) return null
+
+    return (
+      <section
+        data-testid="live-match-carousel-loading"
+        aria-label="Featured matches"
+        aria-busy="true"
+        className="relative"
+      >
+        <div className="mb-2.5 flex items-center gap-2">
+          <Radio className="h-4 w-4 text-accent" aria-hidden="true" />
+          <h2 className="font-display text-sm uppercase tracking-wider text-white">
+            Featured matches
+          </h2>
+        </div>
+
+        <div className="flex gap-3 overflow-hidden">
+          {[0, 1, 2].map((index) => (
+            <div
+              key={index}
+              aria-hidden="true"
+              className="h-28 w-64 shrink-0 animate-pulse rounded-xl border border-white/10 bg-white/[0.04]"
+            />
+          ))}
+        </div>
+      </section>
+    )
+  }
 
   return (
     <section
@@ -133,8 +172,12 @@ interface CarouselCardProps {
  * of small text beneath.
  */
 function CarouselCard({ match, onSelect }: CarouselCardProps) {
-  const isLive = match.status === 'LIVE'
-  const isFinished = match.status === 'FINISHED'
+  // The status the card shows, judged by the clock as well as by the feed:
+  // a fixture whose kickoff has passed is finished even when the feed has
+  // not caught up.
+  const status = effectiveStatus(match)
+  const isLive = status === 'LIVE'
+  const isFinished = status === 'FINISHED'
   const countdown = countdownFor(match)
 
   /**
@@ -152,7 +195,7 @@ function CarouselCard({ match, onSelect }: CarouselCardProps) {
       onClick={() => onSelect(match)}
       data-testid="live-match-card"
       data-match-id={match.id}
-      data-match-status={match.status}
+      data-match-status={status}
       aria-label={`${match.homeTeam.name} versus ${match.awayTeam.name}${
         isLive ? ', live now' : ''
       }`}
@@ -176,7 +219,7 @@ function CarouselCard({ match, onSelect }: CarouselCardProps) {
             <span className="h-1 w-1 animate-pulse rounded-full bg-rose-400" />
             {match.minute || 'Live'}
           </span>
-        ) : match.status === 'UPCOMING' ? (
+        ) : status === 'UPCOMING' ? (
           <span className="shrink-0 rounded-full bg-white/5 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-400">
             {countdown.label}
           </span>
@@ -226,7 +269,7 @@ function CarouselCard({ match, onSelect }: CarouselCardProps) {
       </div>
 
       {/* The kickoff, for the matches that have not started. */}
-      {!isLive && match.status === 'UPCOMING' && (
+      {!isLive && status === 'UPCOMING' && (
         <p className="mt-2 truncate border-t border-white/5 pt-1.5 text-[10px] text-slate-500">
           {formatKickoff(match.kickoffTime)}
         </p>

@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react'
-import { ArrowUpDown, Loader2 } from 'lucide-react'
+import { ArrowUpDown, Loader2, RefreshCw } from 'lucide-react'
 import type { Channel, ChannelStatus } from '../types'
 import type { FeaturedMatchLink, SportsMatch } from '../types/sports'
 import { useSports } from '../hooks/useSports'
-import { SPORTS_LEAGUES } from '../types/sports'
 import LiveMatchCarousel from './sports/LiveMatchCarousel'
 import UpcomingMatches from './sports/UpcomingMatches'
 import CategoryPills from './CategoryPills'
@@ -18,7 +17,7 @@ import {
 } from '../utils/channelSort'
 import { competitionForEspnSlug } from '../utils/competitions'
 import { channelCarries } from '../utils/sportsFormat'
-import { leaguesWithMatches } from '../utils/sportsFormat'
+import { hasKickoffPassed, leaguesWithMatches } from '../utils/sportsFormat'
 import type { ChannelSort } from '../utils/channelSort'
 
 interface DashboardViewProps {
@@ -67,7 +66,7 @@ export function DashboardView({
   onToggleFavorite,
   onSelectServer,
 }: DashboardViewProps) {
-  const sports = useSports(SPORTS_LEAGUES, proxyBase)
+  const sports = useSports(proxyBase)
 
   /** The league the viewer has filtered to. Empty means "all of them". */
   const [leagueFilter, setLeagueFilter] = useState('')
@@ -86,11 +85,27 @@ export function DashboardView({
    * The live ones come first, then the ones about to kick off, then the
    * finished ones — a strip that leads with the finished matches would open
    * on games that are already over.
+   *
+   * A fixture whose kickoff time has passed is treated as finished even
+   * when the feed still calls it upcoming, for the same reason the Sports
+   * Hub does it: the clock is a better judge than a status that lags.
+   *
+   * The three groups are mutually exclusive. A live match's kickoff is
+   * always in the past, so a clock-based test alone would file every live
+   * match under "finished" as well — and the strip would show each of them
+   * twice.
    */
   const featuredMatches = useMemo(() => {
-    const live = sports.matches.filter((match) => match.status === 'LIVE')
-    const upcoming = sports.matches.filter((match) => match.status === 'UPCOMING')
-    const finished = sports.matches.filter((match) => match.status === 'FINISHED')
+    const live: SportsMatch[] = []
+    const upcoming: SportsMatch[] = []
+    const finished: SportsMatch[] = []
+
+    for (const match of sports.matches) {
+      if (match.status === 'LIVE') live.push(match)
+      else if (match.status === 'UPCOMING' && !hasKickoffPassed(match)) upcoming.push(match)
+      else finished.push(match)
+    }
+
     return [...live, ...upcoming, ...finished]
   }, [sports.matches])
 
@@ -161,10 +176,51 @@ export function DashboardView({
 
   return (
     <div data-testid="dashboard-view" className="mx-auto w-full max-w-7xl">
+      {/*
+        The scores' own controls. The Sports Hub has a refresh button and a
+        timestamp; the dashboard shows the same scores, so it needs the same
+        controls — otherwise a viewer who only ever visits the dashboard has
+        no way of telling how old the numbers are, and no way of asking for
+        newer ones.
+      */}
+      {(sports.matches.length > 0 || sports.lastUpdatedAt) && (
+        <div className="mb-3 flex items-center justify-end gap-3">
+          {sports.lastUpdatedAt && (
+            <span className="hidden text-[11px] text-slate-600 sm:inline">
+              Updated{' '}
+              {new Date(sports.lastUpdatedAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>
+          )}
+          {sports.isStale && (
+            <span
+              data-testid="dashboard-stale-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300"
+            >
+              Scores may be out of date
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={sports.refresh}
+            disabled={sports.isRefreshing}
+            data-testid="dashboard-refresh"
+            aria-label="Refresh the scores"
+            title="Refresh the scores"
+            className="icon-btn"
+          >
+            <RefreshCw className={`h-4 w-4 ${sports.isRefreshing ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      )}
+
       {/* The featured matches */}
       <LiveMatchCarousel
         matches={featuredMatches.slice(0, 12)}
         onSelect={setOpenMatch}
+        loading={sports.isLoading && sports.matches.length === 0}
       />
 
       {/* The fixtures that have not kicked off yet, soonest first. */}

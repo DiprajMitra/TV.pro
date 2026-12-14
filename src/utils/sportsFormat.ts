@@ -222,6 +222,39 @@ export function channelsForMatch(match: SportsMatch, channels: Channel[]): Chann
 }
 
 /**
+ * The competitions a channel carries.
+ *
+ * The admin's own tag bounds the channel absolutely: a tag is the only
+ * deliberate statement anybody has made about what the channel is *for*, so
+ * nothing the curated map might have inferred from its name may widen it
+ * beyond that. A channel the admin tagged "Premier League" is a Premier
+ * League channel, and offering it for the Bundesliga or the DFB-Pokal is a
+ * wrong answer dressed up as a helpful one.
+ *
+ * An untagged channel keeps its curated list. A broadcaster splits one
+ * competition across several slots — the Premier League in the Arab world is
+ * on beIN Sports 1, 2, 4 and 5 at once because the rights package covers all
+ * 380 matches — and that is exactly what the curated map records.
+ *
+ * @param channel The channel.
+ * @returns The competitions it carries, most specific first.
+ */
+export function channelCompetitions(channel: Channel): string[] {
+  const tagged = channel.attributes?.['sports-league'] ?? ''
+  const own = channelCompetition(channel)
+
+  if (tagged) return own ? [own] : []
+
+  const list = own ? [own] : []
+
+  for (const competition of curatedCompetitions(channel.name)) {
+    if (!list.includes(competition)) list.push(competition)
+  }
+
+  return list
+}
+
+/**
  * Whether a channel carries a competition.
  *
  * The channel's own competition is the first thing checked, and the
@@ -236,10 +269,52 @@ export function channelsForMatch(match: SportsMatch, channels: Channel[]): Chann
 export function channelCarries(channel: Channel, competition: string): boolean {
   if (!competition) return false
 
-  const own = channelCompetition(channel)
-  if (own === competition) return true
+  return channelCompetitions(channel).includes(competition)
+}
 
-  return curatedCompetitions(channel.name).includes(competition)
+/**
+ * Whether a match has actually started, according to the clock rather than
+ * the feed.
+ *
+ * The feed's own status is sometimes stale — a postponed match keeps
+ * saying "pre" long after its kickoff time, and a match that was abandoned
+ * mid-game may never be updated. A fixture whose kickoff has passed is not
+ * upcoming, and showing it in the upcoming list with a "Started" countdown
+ * is a small lie in a place the viewer is about to make a decision from.
+ *
+ * A match with no parseable kickoff time is left alone: there is no clock
+ * to judge it by, and dropping it would lose a fixture over a formatting
+ * problem.
+ *
+ * @param match The match to judge.
+ * @param now   The current time. Defaults to the wall clock.
+ */
+export function hasKickoffPassed(match: SportsMatch, now: number = Date.now()): boolean {
+  const kickoff = Date.parse(match.kickoffTime)
+  if (!Number.isFinite(kickoff)) return false
+
+  return kickoff <= now
+}
+
+/**
+ * The status a match should be shown as.
+ *
+ * The feed's own status is sometimes stale: a fixture whose kickoff has
+ * passed may still say "upcoming" because the feed has not caught up. A
+ * card that shows a countdown reading "Started" for a match that started an
+ * hour ago is wrong in the one place the viewer is about to decide what to
+ * watch.
+ *
+ * The clock wins over the feed's status, but only in one direction: a
+ * match the feed calls live stays live, and a match the feed has not
+ * updated at all is left alone.
+ *
+ * @param match The match.
+ * @param now   The current time. Defaults to the wall clock.
+ */
+export function effectiveStatus(match: SportsMatch, now: number = Date.now()): MatchStatus {
+  if (match.status === 'UPCOMING' && hasKickoffPassed(match, now)) return 'FINISHED'
+  return match.status
 }
 
 /**

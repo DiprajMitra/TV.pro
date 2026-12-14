@@ -177,7 +177,37 @@ function scoreboardFor(leagueSlug) {
         awayScore: '2',
       }
 
+  // A fixture the feed still calls "scheduled", long after its kickoff.
+  const stale = isChampions
+    ? {
+        id: '9004',
+        name: 'Ajax at Inter',
+        shortName: 'AJX @ INT',
+        home: 'Inter',
+        homeAbbr: 'INT',
+        away: 'Ajax',
+        awayAbbr: 'AJX',
+      }
+    : {
+        id: '4004',
+        name: 'Leeds United at Burnley',
+        shortName: 'LEE @ BUR',
+        home: 'Burnley',
+        homeAbbr: 'BUR',
+        away: 'Leeds United',
+        awayAbbr: 'LEE',
+      }
+
   const kickoff = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+
+  /*
+    A fixture whose feed status still says "scheduled" even though its
+    kickoff was two hours ago. This is the stale-status case: the feed
+    lags, and the app has to judge the kickoff by the clock instead of by
+    the status, or the viewer is shown a fixture labelled "Started" that
+    started two hours ago.
+  */
+  const staleKickoff = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
 
   return {
     leagues: [
@@ -254,6 +284,40 @@ function scoreboardFor(leagueSlug) {
               {
                 homeAway: 'away',
                 team: { displayName: upcoming.away, name: upcoming.away, abbreviation: upcoming.awayAbbr },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: stale.id,
+        date: staleKickoff,
+        name: stale.name,
+        shortName: stale.shortName,
+        status: {
+          type: {
+            id: '1',
+            name: 'STATUS_SCHEDULED',
+            state: 'pre',
+            completed: false,
+            description: 'Scheduled',
+            detail: '10:00 AM',
+            shortDetail: '10:00 AM',
+          },
+        },
+        competitions: [
+          {
+            id: '4',
+            date: staleKickoff,
+            startDate: staleKickoff,
+            competitors: [
+              {
+                homeAway: 'home',
+                team: { displayName: stale.home, name: stale.home, abbreviation: stale.homeAbbr },
+              },
+              {
+                homeAway: 'away',
+                team: { displayName: stale.away, name: stale.away, abbreviation: stale.awayAbbr },
               },
             ],
           },
@@ -417,6 +481,10 @@ async function main() {
 
   try {
     const context = await browser.newContext()
+    context.on('console', (msg) => {
+      const text = msg.text()
+      if (text.includes('Warning') || text.includes('error')) console.log('  [browser]', text.slice(0, 200))
+    })
     await stubScoreboard(context)
     await stubPlaylist(context, base)
     const page = await context.newPage()
@@ -466,6 +534,19 @@ async function main() {
       statuses.join(','),
     )
 
+    // Each match appears exactly once. The grouping is mutually exclusive:
+    // a live match's kickoff is in the past, so a filter that tests the
+    // clock without excluding the live ones files every live match under
+    // "finished" as well, and the strip shows it twice.
+    const stripIds = await cards.evaluateAll((items) =>
+      items.map((item) => item.getAttribute('data-match-id')),
+    )
+    check(
+      'no match is shown twice in the strip',
+      new Set(stripIds).size === stripIds.length,
+      stripIds.join(','),
+    )
+
     // The live card carries a real score.
     const liveScore = await page
       .locator('[data-testid="live-match-card"][data-match-status="LIVE"]')
@@ -475,6 +556,21 @@ async function main() {
 
     const liveBadge = await page.locator('[data-testid="carousel-live-badge"]').count()
     check('the live badge is shown', liveBadge >= 1, String(liveBadge))
+
+    // The dashboard shows the same scores as the Sports Hub, so it needs the
+    // same controls: a refresh button the viewer can use, and a way to tell
+    // that the numbers are old.
+    check(
+      'the dashboard offers a refresh button for the scores',
+      (await page.locator('[data-testid="dashboard-refresh"]').count()) === 1,
+    )
+
+    // The refresh button asks the feed for newer scores.
+    const before = await page.evaluate(() => window.localStorage.getItem('tvpro.sports.scores.v1'))
+    await page.locator('[data-testid="dashboard-refresh"]').click()
+    await page.waitForTimeout(1200)
+    const after = await page.evaluate(() => window.localStorage.getItem('tvpro.sports.scores.v1'))
+    check('the refresh button re-fetches the scores', before !== after, 'cache unchanged')
 
     // An upcoming match must not show a placeholder score.
     const upcomingText = await page
@@ -514,6 +610,17 @@ async function main() {
         (text) =>
           (text.includes('Real Madrid') && text.includes('Liverpool')) ||
           (text.includes('West Ham United') && text.includes('Fulham')),
+      ),
+      upcomingRows.join(' | '),
+    )
+
+    // A fixture the feed still calls "scheduled" but whose kickoff was two
+    // hours ago does not belong in the upcoming list. The feed's status
+    // lags; the clock does not.
+    check(
+      'a fixture whose kickoff has passed is not listed as upcoming',
+      !upcomingRows.some(
+        (text) => text.includes('Ajax') || text.includes('Leeds United'),
       ),
       upcomingRows.join(' | '),
     )

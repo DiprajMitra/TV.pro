@@ -2,9 +2,8 @@ import { useMemo, useState } from 'react'
 import { Activity, CalendarClock, Loader2, RefreshCw, Trophy } from 'lucide-react'
 import type { Channel } from '../../types'
 import type { FeaturedMatchLink, SportsMatch } from '../../types/sports'
-import { leaguesWithMatches } from '../../utils/sportsFormat'
+import { hasKickoffPassed, leaguesWithMatches } from '../../utils/sportsFormat'
 import { useSports } from '../../hooks/useSports'
-import { SPORTS_LEAGUES } from '../../types/sports'
 import MatchCard from './MatchCard'
 import SportsChannelStrip from './SportsChannelStrip'
 import MatchStreamDrawer from './MatchStreamDrawer'
@@ -42,7 +41,7 @@ export function SportsHub({
   onSelectChannel,
   onSelectServer,
 }: SportsHubProps) {
-  const sports = useSports(SPORTS_LEAGUES, proxyBase)
+  const sports = useSports(proxyBase)
 
   /** The league the viewer has filtered to. Empty means "all of them". */
   const [leagueFilter, setLeagueFilter] = useState('')
@@ -70,7 +69,14 @@ export function SportsHub({
     return sports.matches.filter((match) => match.league.slug === leagueFilter)
   }, [sports.matches, leagueFilter])
 
-  /** The filtered matches, split into the three groups the hub shows. */
+  /**
+   * The filtered matches, split into the three groups the hub shows.
+   *
+   * A match whose kickoff time has passed but whose feed status still says
+   * "upcoming" is moved to the completed group rather than dropped: the
+   * viewer still needs to know that the fixture exists, and the clock is a
+   * better judge of whether it has started than a status that lags.
+   */
   const grouped = useMemo(() => {
     const live: SportsMatch[] = []
     const upcoming: SportsMatch[] = []
@@ -78,7 +84,7 @@ export function SportsHub({
 
     for (const match of filtered) {
       if (match.status === 'LIVE') live.push(match)
-      else if (match.status === 'UPCOMING') upcoming.push(match)
+      else if (match.status === 'UPCOMING' && !hasKickoffPassed(match)) upcoming.push(match)
       else completed.push(match)
     }
 
@@ -121,6 +127,19 @@ export function SportsHub({
                 hour: '2-digit',
                 minute: '2-digit',
               })}
+            </span>
+          )}
+          {/*
+            The timestamp is hidden on a small screen, so without this the
+            viewer has no way of telling that the scores on screen are from
+            ten minutes ago. The badge says it in words.
+          */}
+          {sports.isStale && (
+            <span
+              data-testid="sports-stale-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300"
+            >
+              Scores may be out of date
             </span>
           )}
           <button
@@ -183,12 +202,37 @@ export function SportsHub({
           <p className="text-sm">Loading scores…</p>
         </div>
       ) : sports.matches.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 py-20 text-center">
-          <Trophy className="h-8 w-8 text-slate-700" />
-          <p className="text-sm text-slate-500">
-            No matches are scheduled right now. The scores refresh every minute.
-          </p>
-        </div>
+        /*
+          "Nothing on" and "the feed did not answer" are different things,
+          and the viewer needs to be able to tell them apart: one means
+          there is nothing to watch, the other means the app cannot tell
+          them whether there is anything to watch.
+        */
+        sports.error ? (
+          <div className="flex flex-col items-center gap-3 py-20 text-center">
+            <Activity className="h-8 w-8 text-amber-500/70" />
+            <p className="text-sm text-slate-300">The scores feed did not answer.</p>
+            <p className="max-w-sm text-xs text-slate-500">
+              The schedule could not be loaded, so the app cannot tell you what is on.
+            </p>
+            <button
+              type="button"
+              onClick={sports.refresh}
+              disabled={sports.isRefreshing}
+              className="mt-1 inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors duration-200 hover:bg-accent-hover active:scale-95"
+            >
+              <RefreshCw className={`h-4 w-4 ${sports.isRefreshing ? 'animate-spin' : ''}`} />
+              Try again
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3 py-20 text-center">
+            <Trophy className="h-8 w-8 text-slate-700" />
+            <p className="text-sm text-slate-500">
+              No matches are scheduled right now. The scores refresh every minute.
+            </p>
+          </div>
+        )
       ) : (
         <div className="space-y-7">
           <MatchGroup

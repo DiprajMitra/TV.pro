@@ -7,6 +7,7 @@ import {
   countdownFor,
   formatKickoff,
   formatKickoffLong,
+  hasKickoffPassed,
 } from '../../utils/sportsFormat'
 import { matchCompetition } from '../../utils/sportsFormat'
 import { competitionByKey } from '../../utils/competitions'
@@ -49,10 +50,15 @@ export function UpcomingMatches({
    * The feed arrives in no particular order, so the list is sorted by
    * kickoff rather than taken as it comes. A fixture with no kickoff time
    * cannot be placed and goes last.
+   *
+   * A fixture whose kickoff time has passed is dropped even when the feed
+   * still calls it "upcoming": the feed's status lags, and a countdown
+   * reading "Started" for a match that kicked off an hour ago is a lie in
+   * the one place the viewer is about to make a decision from.
    */
   const ordered = useMemo(() => {
     return [...matches]
-      .filter((match) => match.status === 'UPCOMING')
+      .filter((match) => match.status === 'UPCOMING' && !hasKickoffPassed(match))
       .sort((a, b) => {
         const aKickoff = Date.parse(a.kickoffTime)
         const bKickoff = Date.parse(b.kickoffTime)
