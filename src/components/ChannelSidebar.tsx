@@ -1,8 +1,9 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Activity, AlertTriangle, EyeOff, ListFilter, Loader2, Search, Star, X } from 'lucide-react'
 import type { Channel, ChannelStatus } from '../types'
 import { FEATURED_GROUP } from '../types/admin'
 import ChannelListItem from './ChannelListItem'
+import RecentChannels from './RecentChannels'
 
 interface ChannelSidebarProps {
   channels: Channel[]
@@ -28,6 +29,17 @@ interface ChannelSidebarProps {
    * down" look identical otherwise.
    */
   loadError?: string | null
+  /** The recently watched channels, newest first. */
+  recentChannels: Channel[]
+  /**
+   * Whether this list carries the listbox semantics.
+   *
+   * Only one list on the page may be the listbox — the mobile page also
+   * renders an inline copy of the channel list, and two listboxes holding
+   * the same options would have a screen reader announce every channel
+   * twice. The sidebar owns the semantics; the inline list is a plain list.
+   */
+  asListbox?: boolean
   onSearchChange: (value: string) => void
   onGroupChange: (group: string) => void
   onSelect: (channel: Channel) => void
@@ -51,6 +63,8 @@ export function ChannelSidebar({
   progress,
   hideOffline,
   loadError,
+  recentChannels,
+  asListbox = true,
   onSearchChange,
   onGroupChange,
   onSelect,
@@ -79,6 +93,33 @@ export function ChannelSidebar({
   }, [channels])
 
   const hasFilters = searchQuery.trim() !== '' || activeGroup !== 'All'
+
+  /** The scrolling list, used to bring the playing channel into view. */
+  const listRef = useRef<HTMLDivElement>(null)
+
+  /**
+   * Brings the channel that is playing into view.
+   *
+   * The arrow keys move the selection through a list of two thousand
+   * channels, and without this the selection walks off the bottom of the
+   * visible area and the viewer loses track of where they are. The scroll
+   * only happens when the row is actually out of sight, so it does not
+   * jump about while the viewer is scrolling themselves.
+   */
+  useEffect(() => {
+    if (!activeChannelId) return
+
+    const list = listRef.current
+    const active = list?.querySelector<HTMLElement>('[data-active="true"]')
+    if (!list || !active) return
+
+    const listBox = list.getBoundingClientRect()
+    const activeBox = active.getBoundingClientRect()
+
+    if (activeBox.top < listBox.top || activeBox.bottom > listBox.bottom) {
+      active.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [activeChannelId, channels])
 
   // Tally of the settled verdicts, shown next to the channel count.
   const { onlineCount, offlineCount } = useMemo(() => {
@@ -197,6 +238,18 @@ export function ChannelSidebar({
         )}
       </div>
 
+      {/* The recently watched channels. Hidden while a search or a category
+          filter is active — in those modes the viewer is looking for
+          something specific, and a rail of channels they did not ask for is
+          just noise. */}
+      {!hasFilters && (
+        <RecentChannels
+          channels={recentChannels}
+          activeChannelId={activeChannelId}
+          onSelect={onSelect}
+        />
+      )}
+
       {/* Group filter pills */}
       {groups.length > 0 && (
         <div className="border-b border-white/10 px-3 py-3">
@@ -251,8 +304,14 @@ export function ChannelSidebar({
         )}
       </div>
 
-      {/* Channel list */}
-      <div className="flex-1 overflow-y-auto px-2 pb-4">
+      {/*
+        The list is a listbox: the channel being watched is the selected
+        option, and the arrow keys move that selection. A screen reader
+        announces "3 of 240" for the selected row, which a plain list of
+        buttons cannot offer — and with two thousand channels, knowing where
+        you are is the whole point.
+      */}
+      <div ref={listRef} className="flex-1 overflow-y-auto px-2 pb-4">
         {channels.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
             {loadError ? (
@@ -277,14 +336,24 @@ export function ChannelSidebar({
             )}
           </div>
         ) : (
-          <ul className="space-y-0.5">
-            {channels.map((channel) => (
-              <li key={channel.id}>
+          <ul
+            role={asListbox ? 'listbox' : undefined}
+            aria-label={asListbox ? 'Channels' : undefined}
+            aria-activedescendant={
+              asListbox && activeChannelId ? `channel-option-${activeChannelId}` : undefined
+            }
+            className="space-y-0.5"
+          >
+            {channels.map((channel, index) => (
+              <li key={channel.id} role={asListbox ? 'presentation' : undefined}>
                 <ChannelListItem
                   channel={channel}
                   isActive={channel.id === activeChannelId}
                   isFavorite={favorites.has(channel.id)}
                   status={statuses[channel.id] ?? 'unknown'}
+                  position={asListbox ? index + 1 : undefined}
+                  total={asListbox ? channels.length : undefined}
+                  asOption={asListbox}
                   onSelect={onSelect}
                   onToggleFavorite={onToggleFavorite}
                 />

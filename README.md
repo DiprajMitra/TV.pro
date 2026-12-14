@@ -33,6 +33,8 @@ carry an XMLTV programme guide.
 | `npm run verify:sports` | Build, then check the Sports Hub and the admin sports config |
 | `npm run verify:feed` | Build, then check the app against the **real** public score feed |
 | `npm run verify:spa` | Build, then check the SPA routing rules and the deep links |
+| `npm run verify:search` | Check the channel search in plain Node |
+| `npm run verify:pwa` | Build, then check the installable app and the viewing conveniences |
 | `npm run verify:worker` | Check the Cloudflare Worker in plain Node |
 | `npm run verify:xmltv` | Check the XMLTV parser in plain Node |
 | `npm run verify:latency` | Check the live-edge math in plain Node |
@@ -553,6 +555,97 @@ typing in a field, and they never intercept modifier chords (`Ctrl+F`,
 repeat the channel switch — each press is one channel, so the stream is not
 rebuilt on every tick.
 
+### Finding a channel
+
+A real playlist holds thousands of channels, and the two things a viewer
+does most — find one, and get back to one they were watching — are the two
+things a long list is worst at.
+
+**The search is token-based, not substring-based.** A plain substring match
+fails on the query people actually type: "BT Sport 1" does not contain
+"bt 1", so a search for `bt 1` finds nothing. The matcher splits the query
+into words and requires every word to appear somewhere in the channel, in
+any order:
+
+| Query         | Finds                                                        |
+| ------------- | ------------------------------------------------------------ |
+| `bt 1`        | BT Sport 1                                                    |
+| `1 bt`        | BT Sport 1 — the words may be in any order                    |
+| `sky f1`      | Sky Sports F1                                                 |
+| `news`        | CNN International — the category is searched too              |
+
+Noise words are dropped rather than treated as requirements: `hd`, `sd`,
+`1080p` and `live` appear in the name of half the channels and say nothing
+about which one is wanted. A query of *only* noise words keeps them, so
+`hd` still narrows the list instead of matching everything.
+
+The results are ordered by how well they match, not by the playlist's own
+order: an exact name match comes first, then a name that starts with the
+query, then a name that merely contains it — and a match in the name beats
+a match only in the category. Among equals the shorter name wins, so
+`BT Sport 1` is the answer ahead of `BT Sport 1 HD Extra Commentary`.
+
+**Recently watched channels** sit in a rail above the list. Watching a
+channel puts it there, so coming back to a match does not mean scrolling
+or searching for it again. The rail holds the last twelve channels and
+disappears while a search or a category filter is active — in those modes
+the viewer is looking for something specific, and a rail of channels they
+did not ask for is just noise.
+
+**The arrow keys keep the selection in sight.** Moving through a list of
+two thousand channels with the keyboard scrolls the playing row into view,
+so the selection never walks off the bottom of the panel unseen.
+
+**Copying a stream URL** is one click on the channel header. It is the way
+to hand a channel to another player — VLC on a laptop, a TV box, a phone's
+native player — without reading a long URL off the screen and typing it in.
+The button shows a check when the copy succeeded. The Clipboard API is used
+where it is available, and a hidden textarea with a `select()` is the
+fallback, because the Clipboard API is unavailable on insecure origins and
+the fallback is the one path that works everywhere the app runs.
+
+### Installing the app
+
+The app is installable. On a phone it can be added to the home screen and
+launched full-screen, without the browser's address bar.
+
+- A **web app manifest** names the app, its icons and its colours, so the
+  browser knows what "install" would mean.
+- A **service worker** caches the app shell — the HTML, the CSS and the
+  JavaScript — so the app opens instantly and survives a slow or missing
+  network.
+- The browser's own install prompt is offered as a button in the header,
+  but only when the browser has actually offered it. Safari and Firefox do
+  not raise that event; there, the app is installed from the browser's menu.
+
+The service worker is deliberately conservative about what it caches:
+
+- **Never a stream.** A cached HLS manifest is worse than no manifest at
+  all, so playlists, manifests and media segments are never stored.
+- **Never a cross-origin request.** The playlist and stream origins are
+  the proxy's business.
+- **Never an API response.** The shared store's dataset is live content the
+  admin publishes; a cached copy would hide the most recent publish.
+
+Only the app's own assets are cached, and the worker is registered after
+the first render so it never competes with the first paint.
+
+### Accessibility
+
+- The channel list is a **listbox**: the channel being watched is the
+  selected option, and a screen reader announces its position — "12 of
+  240". With a list that long, knowing where you are is the whole point.
+- On a narrow viewport the sidebar is a slide-over drawer, and a **closed
+  drawer is `inert`**: it leaves the accessibility tree and the tab order
+  entirely, so a screen reader does not read the whole channel list twice —
+  once from the drawer and once from the inline list on the page. Exactly
+  one list carries the listbox semantics at any moment.
+- The **fonts do not block the first paint**. The stylesheet is loaded as a
+  non-blocking resource and switched on when it arrives, so a slow font
+  server delays nothing.
+- Every control carries a label, the focus ring is visible on keyboard
+  navigation, and the animations respect `prefers-reduced-motion`.
+
 The `↑`/`↓` keys walk the channels that are actually visible: if a search or
 a category filter is active, they follow that list rather than jumping to a
 channel the viewer cannot see.
@@ -757,6 +850,8 @@ npm run verify:admin-curated  # build, then run the curated-content checks
 npm run verify:sports       # build, then run the Sports Hub checks
 npm run verify:feed         # build, then run the checks against the real score feed
 npm run verify:spa          # build, then check the built site's routing rules
+npm run verify:search       # just the channel search, in plain Node
+npm run verify:pwa          # build, then check the installable app and the conveniences
 npm run verify:streams      # build, then run the playlist and playback checks
 npm run verify:worker       # just the Cloudflare Worker, in plain Node
 npm run verify:worker-manifest  # just the worker's manifest handling
@@ -828,6 +923,23 @@ that matters — that a browser loading `/admin` directly, and refreshing it,
 renders the admin screen rather than a 404. The rules are read from the built
 file rather than hard-coded, so a change to the rule is checked against the
 change.
+
+`npm run verify:search` checks the channel search in plain Node — it imports
+nothing from the browser, so it is bundled with esbuild and exercised without
+one. It covers the tokenizer, the noise words that are dropped from a query,
+the rule that the query's tokens may arrive in any order, the rule that a
+partial word still matches (`bunn` finds *Big Buck Bunny*), and the ordering —
+a name match must outrank a category-only match.
+
+`npm run verify:pwa` checks the installable app and the viewing conveniences.
+It reads the built `manifest.webmanifest`, the built service worker and the
+built `index.html` for the install rules and the font-loading rules, then
+drives a headless browser: that the recently-watched rail fills when a channel
+is picked, that the token search finds a channel by words given out of order,
+that the list carries the listbox semantics, that the copy-URL button
+confirms the copy, and that the service worker registers. On a narrow viewport
+it checks the closed drawer is `inert` and contributes no options, so a screen
+reader does not read every channel twice.
 
 `npm run verify:worker` drives the worker directly, with a fake KV binding and
 a real upstream server: that a write without the token is refused, that a

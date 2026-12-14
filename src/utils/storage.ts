@@ -9,6 +9,7 @@ const HIDE_OFFLINE_KEY = 'tvpro.hideOffline.v1'
 const THEATER_MODE_KEY = 'tvpro.theaterMode.v1'
 const PROXY_ENDPOINTS_KEY = 'tvpro.proxyEndpoints.v1'
 const ACTIVE_PROXY_KEY = 'tvpro.activeProxyId.v1'
+const RECENT_CHANNELS_KEY = 'tvpro.recentChannels.v1'
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback
@@ -358,4 +359,55 @@ export function saveActiveProxyId(id: string): void {
 export function loadProxySettings(): ProxySettings {
   const endpoints = loadProxyEndpoints()
   return { endpoints, activeId: loadActiveProxyId(endpoints) }
+}
+
+/**
+ * How many recently watched channels are remembered.
+ *
+ * Enough to cover "the match I was watching an hour ago" without turning the
+ * sidebar into a second channel list.
+ */
+export const MAX_RECENT_CHANNELS = 12
+
+/**
+ * The recently watched channel ids, newest first.
+ *
+ * Only the ids are stored, not the channels themselves. A channel belongs to a
+ * playlist, and a playlist can change between sessions — an id that no longer
+ * resolves is simply dropped when the list is read back.
+ */
+export function loadRecentChannels(): string[] {
+  const stored = readJson<unknown>(RECENT_CHANNELS_KEY, [])
+  if (!Array.isArray(stored)) return []
+
+  return stored
+    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    .slice(0, MAX_RECENT_CHANNELS)
+}
+
+/**
+ * Records a channel as recently watched.
+ *
+ * The channel moves to the front of the list, and the list is capped — a
+ * viewer who watches thirty channels does not end up with a history that
+ * pushes everything else out of the sidebar.
+ */
+export function rememberRecentChannel(channelId: string): void {
+  if (!channelId) return
+
+  const next = [channelId, ...loadRecentChannels().filter((id) => id !== channelId)].slice(
+    0,
+    MAX_RECENT_CHANNELS,
+  )
+  writeJson(RECENT_CHANNELS_KEY, next)
+}
+
+/** Forgets the recently watched channels. */
+export function clearRecentChannels(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(RECENT_CHANNELS_KEY)
+  } catch {
+    // ignore
+  }
 }

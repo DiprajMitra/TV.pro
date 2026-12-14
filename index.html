@@ -10,13 +10,39 @@
     />
     <title>TV.Pro — IPTV Player</title>
 
+    <!-- Installable as an app -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+
+    <!-- The web app on iOS ignores the manifest, so it needs these by name -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="TV.Pro" />
+
+    <!--
+      The fonts are loaded without blocking the first paint.
+
+      A plain <link rel="stylesheet"> to the font CDN makes the browser wait
+      for the stylesheet before it renders anything, so a slow font server
+      delays the whole app. Loading the stylesheet as a non-blocking resource
+      means the app paints with the fallback font immediately and swaps in
+      Poppins and Righteous when they arrive.
+    -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Righteous&display=swap"
       rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Righteous&display=swap"
+      media="print"
+      onload="this.media='all'"
     />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Righteous&display=swap"
+      />
+    </noscript>
   </head>
   <body>
     <div id="root"></div>

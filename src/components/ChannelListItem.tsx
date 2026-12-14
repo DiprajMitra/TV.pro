@@ -9,6 +9,24 @@ interface ChannelListItemProps {
   isFavorite: boolean
   /** Current stream status for this channel. */
   status?: ChannelStatus
+  /**
+   * The row's position in the list, starting at 1.
+   *
+   * Announced by a screen reader, so a viewer knows where they are in a list
+   * of two thousand channels.
+   */
+  position?: number
+  /** How many channels the list holds. */
+  total?: number
+  /**
+   * Whether the row is an option of a listbox.
+   *
+   * The mobile page renders the channel list twice — once in the drawer and
+   * once inline — and only one of them may be the listbox. A row outside it
+   * stays a plain button, so a screen reader does not announce every channel
+   * twice.
+   */
+  asOption?: boolean
   onSelect: (channel: Channel) => void
   onToggleFavorite: (channel: Channel) => void
 }
@@ -18,6 +36,9 @@ function ChannelListItemComponent({
   isActive,
   isFavorite,
   status = 'unknown',
+  position,
+  total,
+  asOption = false,
   onSelect,
   onToggleFavorite,
 }: ChannelListItemProps) {
@@ -29,9 +50,13 @@ function ChannelListItemComponent({
     >
       <button
         type="button"
+        role={asOption ? 'option' : undefined}
+        id={asOption ? `channel-option-${channel.id}` : undefined}
+        aria-selected={asOption ? isActive : undefined}
+        aria-current={!asOption && isActive ? 'true' : undefined}
         onClick={() => onSelect(channel)}
-        aria-current={isActive ? 'true' : undefined}
         data-testid="channel-item"
+        data-active={isActive ? 'true' : 'false'}
         className="flex min-w-0 flex-1 items-center gap-3 text-left"
       >
         <span className="relative">
@@ -86,6 +111,12 @@ function ChannelListItemComponent({
               {status === 'checking' ? ' — checking' : ` — ${status}`}
             </span>
           )}
+
+          {/* The position in the list, so a viewer knows where they are in a
+              list of two thousand channels. */}
+          {position !== undefined && total !== undefined && (
+            <span className="sr-only">{`, ${position} of ${total}`}</span>
+          )}
         </span>
       </button>
 
@@ -118,6 +149,9 @@ function areEqual(previous: ChannelListItemProps, next: ChannelListItemProps): b
     previous.isActive === next.isActive &&
     previous.isFavorite === next.isFavorite &&
     previous.status === next.status &&
+    previous.position === next.position &&
+    previous.total === next.total &&
+    previous.asOption === next.asOption &&
     previous.onSelect === next.onSelect &&
     previous.onToggleFavorite === next.onToggleFavorite
   )

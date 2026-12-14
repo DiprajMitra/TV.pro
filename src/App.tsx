@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Download,
   Globe,
   Keyboard,
   ListVideo,
@@ -54,8 +57,10 @@ import {
   loadPlaylists,
   loadProxyEndpoints,
   loadProxyMode,
+  loadRecentChannels,
   loadTheaterMode,
   removePlaylist,
+  rememberRecentChannel,
   renamePlaylist,
   saveActivePlaylistId,
   saveActiveProxyId,
@@ -69,12 +74,14 @@ import {
   setPlaylistEpgUrl,
   upsertPlaylist,
 } from './utils/storage'
+import { searchChannels } from './utils/channelSearch'
 import { useStreamStatus } from './hooks/useStreamStatus'
 import { useEpg } from './hooks/useEpg'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { useAdminContent, useAdminPlaylistChannels, useSportsPlaylistChannels } from './hooks/useAdminContent'
 import { loadSyncEndpoint } from './utils/adminStorage'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
+import { useInstallPrompt } from './hooks/useInstallPrompt'
 
 export default function App() {
   /**
@@ -134,6 +141,29 @@ export default function App() {
   const [epgRefreshToken, setEpgRefreshToken] = useState(0)
   const [hideOffline, setHideOffline] = useState(false)
   const [theaterMode, setTheaterMode] = useState(false)
+  /**
+   * The recently watched channel ids, newest first.
+   *
+   * Kept in state so the "Recent" group updates the moment a channel is
+   * watched, rather than only after a reload.
+   */
+  const [recentChannelIds, setRecentChannelIds] = useState<string[]>([])
+  /**
+   * True for a moment after a stream URL was copied.
+   *
+   * The button shows a check instead of a copy icon, so the viewer knows the
+   * copy worked without having to look for a toast.
+   */
+  const [copiedUrl, setCopiedUrl] = useState(false)
+  /**
+   * True while the viewport is narrower than the desktop breakpoint.
+   *
+   * The sidebar is a slide-over drawer below the breakpoint and a permanent
+   * column above it, and the two need different handling: a closed drawer
+   * has to be taken out of the accessibility tree, while a collapsed desktop
+   * column simply is not there.
+   */
+  const [isNarrow, setIsNarrow] = useState(false)
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false)
   const [isLiveStream, setIsLiveStream] = useState(false)
   const [miniPlayerEnabled, setMiniPlayerEnabled] = useState(false)
@@ -154,6 +184,15 @@ export default function App() {
    * changes while the player is open.
    */
   const syncEndpoint = useMemo(() => loadSyncEndpoint(), [])
+
+  /**
+   * Whether the browser has offered to install the app.
+   *
+   * The button only appears when it can actually do something — a disabled
+   * "Install" button in a browser that will never install anything is worse
+   * than no button.
+   */
+  const installPrompt = useInstallPrompt()
 
   /**
    * The curated content published through the admin dashboard.
@@ -218,6 +257,20 @@ export default function App() {
     sportsPlaylistChannels.channels,
     userChannels,
   ])
+
+  /**
+   * The recently watched channels that still exist.
+   *
+   * An id that no longer resolves — the playlist was replaced, or the channel
+   * was renamed out from under it — is dropped rather than shown as a blank.
+   */
+  const recentChannels = useMemo(() => {
+    if (recentChannelIds.length === 0) return []
+    const byId = new Map(channels.map((channel) => [channel.id, channel]))
+    return recentChannelIds
+      .map((id) => byId.get(id))
+      .filter((channel): channel is Channel => channel !== undefined)
+  }, [recentChannelIds, channels])
 
   /**
    * The channels the Sports Hub offers.
@@ -413,6 +466,7 @@ export default function App() {
     setHideOffline(loadHideOffline())
     setTheaterMode(loadTheaterMode())
     setActivePlaylistId(loadActivePlaylistId())
+    setRecentChannelIds(loadRecentChannels())
 
     const endpoints = loadProxyEndpoints()
     const activeId = loadActiveProxyId(endpoints)
@@ -668,6 +722,10 @@ export default function App() {
     setPlaybackError(null)
     setSidebarOpen(false)
     saveLastChannel(channel.id)
+    // The channel also goes on the "Recent" list, so coming back to it later
+    // does not mean digging through the whole playlist again.
+    rememberRecentChannel(channel.id)
+    setRecentChannelIds(loadRecentChannels())
   }, [])
 
   /**
@@ -706,6 +764,54 @@ export default function App() {
     })
   }, [])
 
+  /**
+   * Copies a stream URL to the clipboard.
+   *
+   * The way to hand a channel to another player — VLC on a laptop, a TV box,
+   * a phone's native player. Reading a long URL off the screen and typing it
+   * in is the alternative, and it does not work.
+   *
+   * The clipboard API is unavailable on insecure origins and in some older
+   * browsers, so a hidden textarea with a `select()` is the fallback: it is
+   * the one path that works everywhere the app runs.
+   */
+  const copyStreamUrl = useCallback((url: string) => {
+    if (!url) return
+
+    const markCopied = () => {
+      setCopiedUrl(true)
+      window.setTimeout(() => setCopiedUrl(false), 2000)
+    }
+
+    const fallbackCopy = () => {
+      const textarea = document.createElement('textarea')
+      textarea.value = url
+      // Kept out of the layout, but still focusable and selectable.
+      textarea.setAttribute('readonly', '')
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+
+      try {
+        document.execCommand('copy')
+        markCopied()
+      } catch {
+        // The clipboard is unavailable and the fallback failed too. There is
+        // nothing else to try, so the URL simply is not copied.
+      } finally {
+        document.body.removeChild(textarea)
+      }
+    }
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).then(markCopied, fallbackCopy)
+      return
+    }
+
+    fallbackCopy()
+  }, [])
+
   const clearFilters = useCallback(() => {
     setSearchQuery('')
     setActiveGroup('All')
@@ -731,21 +837,22 @@ export default function App() {
 
   // Derived, filtered channel list.
   const filteredChannels = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-
-    return channels.filter((channel) => {
+    // The filters that do not depend on the text are applied first, so the
+    // search only ever runs over the channels the viewer can actually see.
+    const narrowed = channels.filter((channel) => {
       if (showFavoritesOnly && !favorites.has(channel.id)) return false
       if (activeGroup !== 'All' && channel.group !== activeGroup) return false
       // The offline filter runs last so it only ever narrows the result set.
       // Channels that have not been checked yet are kept — "unknown" means
       // "not known to be offline", not "offline".
       if (hideOffline && streamStatus.statuses[channel.id] === 'offline') return false
-      if (!query) return true
-      return (
-        channel.name.toLowerCase().includes(query) ||
-        channel.group.toLowerCase().includes(query)
-      )
+      return true
     })
+
+    // The text search is token-based and orders its results by how well they
+    // match, so "bt 1" finds "BT Sport 1" and puts it at the top. An empty
+    // query returns the list untouched, keeping the playlist's own order.
+    return searchChannels(narrowed, searchQuery)
   }, [
     channels,
     searchQuery,
@@ -899,13 +1006,17 @@ export default function App() {
     setActiveChannel(channels[0])
   }, [activeChannel, channels])
 
-  // Close the mobile drawer when the viewport grows to the desktop breakpoint.
+  // Track the desktop breakpoint, and close the mobile drawer when the
+  // viewport grows past it.
   useEffect(() => {
     const media = window.matchMedia('(min-width: 1024px)')
     const onChange = (event: MediaQueryListEvent) => {
       if (event.matches) setSidebarOpen(false)
+      setIsNarrow(!event.matches)
     }
     media.addEventListener('change', onChange)
+    // The viewport may already be past the breakpoint when the app loads.
+    setIsNarrow(!media.matches)
     return () => media.removeEventListener('change', onChange)
   }, [])
 
@@ -1081,6 +1192,22 @@ export default function App() {
           <Settings className="h-5 w-5" />
         </button>
 
+        {/* Install the app. Only rendered when the browser has offered it —
+            on Safari and Firefox the app is installed from the browser's own
+            menu, and a button that could never work would only confuse. */}
+        {installPrompt.canInstall && (
+          <button
+            type="button"
+            onClick={() => void installPrompt.install()}
+            aria-label="Install TV.Pro as an app"
+            title="Install TV.Pro as an app"
+            data-testid="install-app"
+            className="icon-btn"
+          >
+            <Download className="h-5 w-5" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setLoaderOpen(true)}
@@ -1102,9 +1229,17 @@ export default function App() {
           />
         )}
 
-        {/* Sidebar — drawer on mobile, fixed column on desktop */}
+        {/* Sidebar — drawer on mobile, fixed column on desktop.
+            On mobile it is off-screen when closed, but it is still in the
+            accessibility tree: without `inert` a screen reader reads the
+            whole channel list twice, once from the drawer and once from the
+            inline list below. `inert` takes it out of both the tab order
+            and the accessibility tree at once. */}
         <aside
           ref={sidebarRef}
+          // `inert` is not in React 18's DOM typings, so it is spread as a
+          // plain attribute rather than passed as a boolean prop.
+          {...(isNarrow && !sidebarOpen ? { inert: '' as unknown as boolean } : {})}
           className={`fixed inset-y-0 left-0 z-40 w-[85vw] max-w-xs shrink-0 border-r border-white/10 transition-transform duration-300 lg:static lg:z-auto lg:w-[340px] lg:max-w-none lg:translate-x-0 ${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           } ${collapsed ? 'lg:hidden' : ''}`}
@@ -1136,6 +1271,8 @@ export default function App() {
               progress={streamStatus.progress}
               hideOffline={hideOffline}
               loadError={curatedLoadError}
+              recentChannels={recentChannels}
+              asListbox={!isNarrow}
               onSearchChange={setSearchQuery}
               onGroupChange={setActiveGroup}
               onSelect={selectChannel}
@@ -1185,6 +1322,18 @@ export default function App() {
                       favorites.has(activeChannel.id) ? 'fill-accent text-accent' : ''
                     }`}
                   />
+                </button>
+
+                {/* Copy the stream URL — the way to hand a channel to another
+                    player (VLC, a TV box) without reading it off the screen. */}
+                <button
+                  type="button"
+                  onClick={() => copyStreamUrl(activeChannel.url)}
+                  aria-label="Copy the stream URL"
+                  title="Copy the stream URL"
+                  className="icon-btn shrink-0"
+                >
+                  {copiedUrl ? <Check className="h-5 w-5 text-emerald-400" /> : <Copy className="h-5 w-5" />}
                 </button>
               </>
             )}
@@ -1345,19 +1494,38 @@ export default function App() {
             </div>
 
             <div className="px-3 pb-6">
+              {/*
+                On mobile this inline list is the one on screen — the sidebar
+                is a slide-over drawer. So this is the listbox here, and the
+                sidebar gives up the role on a narrow viewport. Exactly one of
+                the two carries the semantics, so a screen reader never reads
+                the same channel twice.
+              */}
               {filteredChannels.length === 0 ? (
                 <p className="px-1 py-8 text-center text-sm text-slate-500">
                   No channels match your filters.
                 </p>
               ) : (
-                <ul className="space-y-1">
-                  {filteredChannels.map((channel) => (
-                    <li key={channel.id}>
+                <ul
+                  role={isNarrow ? 'listbox' : undefined}
+                  aria-label={isNarrow ? 'Channels' : undefined}
+                  aria-activedescendant={
+                    isNarrow && activeChannel
+                      ? `channel-option-${activeChannel.id}`
+                      : undefined
+                  }
+                  className="space-y-1"
+                >
+                  {filteredChannels.map((channel, index) => (
+                    <li key={channel.id} role={isNarrow ? 'presentation' : undefined}>
                       <ChannelListItem
                         channel={channel}
                         isActive={channel.id === activeChannel?.id}
                         isFavorite={favorites.has(channel.id)}
                         status={streamStatus.statuses[channel.id] ?? 'unknown'}
+                        position={isNarrow ? index + 1 : undefined}
+                        total={isNarrow ? filteredChannels.length : undefined}
+                        asOption={isNarrow}
                         onSelect={selectChannel}
                         onToggleFavorite={toggleFavorite}
                       />
