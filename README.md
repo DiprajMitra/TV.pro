@@ -83,6 +83,10 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   ├── verify-live-feed.mjs      # The real public score feed, end to end
 │   ├── verify-spa-redirects.mjs  # SPA routing rules and the deep links
 │   ├── verify-sports.mjs         # Sports Hub + admin sports config checks
+│   ├── verify-sports-dashboard.mjs # The sports-first home, end to end
+│   ├── verify-servers.mjs        # The multi-server model, checked in plain Node
+│   ├── verify-sports-playlist.mjs # The iptv-org sports filter, in plain Node
+│   ├── verify-channel-sort.mjs   # The channel ordering and category pills
 │   ├── verify-streams.mjs        # Playlist fetching + playback, end to end
 │   ├── verify-worker.mjs         # Cloudflare Worker, checked in plain Node
 │   ├── verify-worker-manifest.mjs # The worker's manifest handling
@@ -98,18 +102,23 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   │   │   ├── AdminStatsCards.tsx       # The top row of stat cards
 │   │   │   └── StreamPreviewModal.tsx    # hls.js preview for a single stream
 │   │   ├── sports/
+│   │   │   ├── LiveMatchCarousel.tsx # The featured match strip at the top of the home
 │   │   │   ├── MatchCard.tsx        # One match: teams, score, live minute, countdown
 │   │   │   ├── MatchStreamDrawer.tsx # The stream selector for a match
 │   │   │   ├── SportsChannelStrip.tsx # The horizontal row of sports channels
 │   │   │   └── SportsHub.tsx        # The Sports view: strips, filters, match groups
+│   │   ├── CategoryPills.tsx     # The horizontal category strip + favourites
+│   │   ├── ChannelCardGrid.tsx   # The dense grid of channel artwork
 │   │   ├── ChannelListItem.tsx   # Memoised row: logo, name, group badge, favourite
 │   │   ├── ChannelLogo.tsx       # Artwork with a graceful fallback glyph
 │   │   ├── ChannelSidebar.tsx    # Search, status controls, category pills, channel list
+│   │   ├── DashboardView.tsx     # The Home view: carousel, filters, grid, drawer
 │   │   ├── EpgPanel.tsx          # "Now Playing" / "Up Next" strip under the player
 │   │   ├── LiveStatus.tsx        # LIVE badge + sync-to-live control
 │   │   ├── MiniPlayer.tsx        # Placeholder that holds the player's slot
 │   │   ├── PlaylistLoader.tsx    # The playlist manager: Load / Manage tabs
 │   │   ├── ProxySwitcher.tsx     # Top-bar dropdown for the active proxy endpoint
+│   │   ├── ServerSwitcher.tsx    # The server pills under the player
 │   │   ├── SettingsModal.tsx     # Proxy endpoint management
 │   │   ├── ShortcutHelp.tsx      # Keyboard shortcut cheat sheet
 │   │   └── VideoPlayer.tsx       # hls.js integration + custom controls
@@ -121,19 +130,22 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 │   │   ├── useKeyboardShortcuts.ts # Global key handling
 │   │   ├── usePlaybackFallback.ts # Decides when to escalate direct → proxy
 │   │   ├── useSports.ts          # Live scores, 60-second refresh, no playback interruption
+│   │   ├── useSportsPlaylist.ts  # Loads the iptv-org sports catalogue
 │   │   └── useStreamStatus.ts     # Batched probe state + abort orchestration
 │   ├── types/
 │   │   ├── admin.ts              # AdminPlaylist, AdminChannel, AdminState, …
-│   │   ├── index.ts              # Channel, ParsedPlaylist, EpgProgramme, …
+│   │   ├── index.ts              # Channel, StreamSource, ParsedPlaylist, …
 │   │   └── sports.ts             # SportsMatch, SportsChannel, FeaturedMatchLink, …
 │   ├── utils/
 │   │   ├── adminStorage.ts       # The admin data layer: local + shared store
+│   │   ├── channelSort.ts        # The channel ordering and the category pills
 │   │   ├── epgSource.ts          # Guide fetching + gzip detection
 │   │   ├── liveLatency.ts        # Live-edge threshold and label math
-│   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser
+│   │   ├── m3uParser.ts          # #EXTM3U / #EXTINF parser + the multi-server merge
 │   │   ├── proxy.ts              # Proxy URL building, unwrapping, playlist fetch
 │   │   ├── sportsApi.ts          # ESPN scoreboard fetch + match normalisation
 │   │   ├── sportsFormat.ts       # Countdown, kickoff and score formatting
+│   │   ├── sportsPlaylist.ts     # The iptv-org sports catalogue filter
 │   │   ├── sportsStorage.ts      # The sports data layer (pure, Node-importable)
 │   │   ├── storage.ts            # localStorage persistence
 │   │   ├── streamStatus.ts       # Concurrent HEAD/GET probe engine
@@ -147,6 +159,124 @@ VITE_ADMIN_PASSWORD=your-password npm run build
 ```
 
 ## Features
+
+### The sports-first home
+
+The player opens on **Home** — a dashboard built around the matches that are on
+right now, rather than a wall of channel logos. The three views sit in the
+header's tab bar: **Home**, **Channels** and **Sports**. On a phone the bar
+shows icons only, but it is never hidden — the channels view is unreachable
+without it.
+
+#### The featured match strip
+
+The strip runs across the top of the dashboard and holds the matches that
+matter, in the order the viewer cares about: **live** first, then **upcoming**,
+then **finished**. A strip that led with the finished matches would open on
+games that are already over.
+
+Each card is 260px wide and short. The two teams **stack** rather than sit side
+by side, because a name truncated to "Totte…" is no name at all, and a score
+only appears on a match that has a real one — an upcoming fixture carries a
+`0 - 0` placeholder in the feed, and showing it would be a lie.
+
+The strip scrolls horizontally rather than paginating, so a flick of the finger
+moves through the fixtures. The arrows are there for a mouse.
+
+#### The league filter
+
+The pills are built from the leagues that actually answered, with the number of
+matches in each. A pill that leads to an empty grid is a dead end, so it is not
+offered.
+
+#### The channel grid
+
+The channels below are shown as a dense grid of artwork rather than a list of
+rows, because a phone's channel list is a wall of logos the viewer scans rather
+than a list they read. The name is still there — a grid without a name is a
+guessing game — but it is one line, small, and under the artwork.
+
+A card carries a **server count** when the channel has more than one, and a
+dot in the corner of the artwork when its stream status is known.
+
+#### Sorting the channels
+
+The **Sort** control offers four orders:
+
+| Order | What it does |
+| --- | --- |
+| **Featured** | The curated streams first, then the big competitions, then by name |
+| **By league** | The Champions League, then the Premier League, La Liga, Serie A, the Bundesliga, the cups, then everything else |
+| **A – Z** | Alphabetical, ignoring case |
+| **Most servers** | The channels with the most backup servers first |
+
+A channel's competition is read from three places, in order: the admin's
+`sports-league` tag, then the group name, then **the channel's own name** —
+because the iptv-org catalogue files every sports channel under a group of
+"Sports" and names the competition in the channel itself ("Sky Sports Premier
+League", "Eurosport Bundesliga").
+
+And when the channel is named after a **club** rather than a competition
+("Bayern TV", "Real Madrid TV"), the club stands for the competition it plays
+in. The club is matched on word boundaries, so "Bayern" matches "Bayern TV" and
+"FC Bayern München" but not "Bayernsberg Sport".
+
+#### The category pills
+
+The categories are the individual names, split on the separator. A provider's
+group can name several categories at once — iptv-org writes
+"Culture;Entertainment;Sports;Travel" for a channel that fits all four — and
+offering that whole string as a pill of its own would put a dozen
+near-identical, unreadable pills on the strip.
+
+So the categories are split, and a channel is filed under each of them. A
+viewer looking for "Sports" gets every sports channel, whether the provider
+filed it under "Sports" alone or under four categories at once. The categories
+are ordered by size, and the featured group is pinned to the top whatever its
+size, because that is where the live matches are.
+
+### The iptv-org sports catalogue
+
+The app loads the [iptv-org](https://github.com/iptv-org/iptv) catalogue
+automatically and keeps only its sports channels.
+
+iptv-org publishes **one aggregate playlist** rather than one file per
+category — `https://iptv-org.github.io/iptv/index.m3u` is the whole catalogue,
+and the per-category paths that older guides pointed at now answer 404. So the
+sports channels are found by filtering the aggregate file by its
+`group-title`.
+
+Two details the filter is careful about:
+
+- A channel filed under **several** categories — "News;Sports" — is kept, and
+  it is filed under *each* of them.
+- An entry whose URL is **not an HTTP stream** is dropped. The aggregate file
+  carries the occasional `srt://` feed, which is a subtitle protocol rather
+  than a video one, and a card offering a stream the player cannot open is
+  worse than no card.
+
+The playlist arrives through the CORS proxy, because the file is around 2.6 MB
+and fetching all of it on a visitor's phone to show five hundred sports
+channels is wasteful.
+
+### Multi-server channels
+
+A channel is not tied to one URL. It holds an array of `StreamSource` objects
+— "Server 1 (HD)", "Server 2 (SD)", "Server 3 (Backup)" — each with its own
+URL, an optional proxy mode, and an optional referer and headers.
+
+The parser builds this list itself: when two entries in a playlist carry the
+same name once their decorations ("HD", "SD", "4K", "Backup") are stripped,
+they become one channel with two servers rather than two channels. A curated
+channel that already has a server list is never merged away.
+
+The player plays the **first** source directly. When it fails — a CORS
+error, a network error, a timeout — the player falls back to the CORS proxy
+and then to the next server in the list. A source may pin its own proxy mode,
+which the player honours in preference to the global setting.
+
+The **server switcher** sits under the player as a row of pills. A channel
+with only one server is not offered a choice, so the switcher does not appear.
 
 ### Admin dashboard (`/admin`)
 
@@ -848,9 +978,13 @@ npm run verify:epg          # build, then run the playlist-manager and guide che
 npm run verify:admin        # build, then run the admin-dashboard checks
 npm run verify:admin-curated  # build, then run the curated-content checks
 npm run verify:sports       # build, then run the Sports Hub checks
+npm run verify:sports-dashboard  # build, then run the sports-first home checks
 npm run verify:feed         # build, then run the checks against the real score feed
 npm run verify:spa          # build, then check the built site's routing rules
 npm run verify:search       # just the channel search, in plain Node
+npm run verify:servers      # just the multi-server model and the parser, in plain Node
+npm run verify:sports-playlist  # just the iptv-org sports filter, in plain Node
+npm run verify:channel-sort # just the channel ordering and the category pills
 npm run verify:pwa          # build, then check the installable app and the conveniences
 npm run verify:streams      # build, then run the playlist and playback checks
 npm run verify:worker       # just the Cloudflare Worker, in plain Node
@@ -910,6 +1044,35 @@ the grid, that the countdown ticks, that clicking a card opens the stream
 selector with the attached servers on top of the whole sports lineup, and that
 the scores refresh on their own without interrupting playback. It stubs the
 feed's *response* — the app's real ESPN URL is the one under test.
+
+`npm run verify:sports-dashboard` drives the sports-first home: that the
+dashboard is the default view and the three view tabs are offered, that the
+featured strip leads with the live matches and shows a real score — and *not* a
+placeholder `0 - 0` for a match that has not kicked off — that the team names
+are not truncated, that the league filter and the category pills narrow the
+grid, that a channel filed under two categories is in both of them, that the
+sort control reorders the grid by league and by name, that the multi-server
+channels are marked, and that clicking a match opens the stream selector. It
+stubs the scoreboard's *response*, so the app's real ESPN URL is the one under
+test.
+
+`npm run verify:servers` checks the multi-server model in plain Node: that
+two playlist entries whose names differ only by their decorations become one
+channel with two servers, that a curated channel with its own server list is
+never merged away, that the same URL is never listed twice, and that the
+server list is attached whether the URL was a duplicate or not.
+
+`npm run verify:sports-playlist` checks the iptv-org filter: that the groups
+that mean "sports" are recognised and the rest are not, that a channel filed
+under several categories is kept when any one of them is a sports category, and
+that an entry whose URL is not an HTTP stream is dropped.
+
+`npm run verify:channel-sort` checks the ordering: that the competitions come
+out in the order the viewer cares about, that a competition named in a group or
+in the channel's own name is found, that a club name stands for its
+competition, that the club is matched on word boundaries, that the categories
+are split rather than offered as one unreadable pill, and that the caller's
+list is never reordered in place.
 
 `npm run verify:feed` points the browser at the **real** public feed. It is
 deliberately separate from the stubbed suite, because a failure here means the

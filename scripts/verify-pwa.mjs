@@ -266,17 +266,16 @@ try {
     'the drawer has to leave the accessibility tree when it is closed',
   )
 
+  // The dashboard is the default view and it renders no inline channel
+  // list, so the drawer is the only list on the page and it keeps the
+  // listbox role.
   check(
     'there is exactly one listbox',
     (await mobilePage.locator('[role="listbox"]').count()) === 1,
     `${await mobilePage.locator('[role="listbox"]').count()} listboxes`,
   )
 
-  // The drawer keeps its own copy of the rows — it is off-screen but still
-  // in the DOM — so the count that matters is how many of them carry the
-  // option role. Every option has to be in the list that is actually on
-  // screen; the drawer must contribute none.
-  const optionLocation = await mobilePage.evaluate(() => {
+  const dashboardOptions = await mobilePage.evaluate(() => {
     const options = [...document.querySelectorAll('[role="option"]')]
     return {
       total: options.length,
@@ -286,15 +285,49 @@ try {
   })
 
   check(
-    'the closed drawer contributes no options',
-    optionLocation.inDrawer === 0,
-    `${optionLocation.inDrawer} options in the drawer`,
+    'the dashboard leaves the listbox to the drawer',
+    dashboardOptions.inDrawer === dashboardOptions.total && dashboardOptions.total > 0,
+    `${dashboardOptions.inDrawer} of ${dashboardOptions.total} options in the drawer`,
+  )
+
+  // On the Channels view the inline list is on the screen instead, and the
+  // drawer — which keeps its own copy of the rows, off-screen but still in
+  // the DOM — gives up the role so the same channel is not read twice.
+  await mobilePage.getByRole('button', { name: /toggle channel list/i }).click()
+  await mobilePage.waitForTimeout(300)
+  await mobilePage.locator('aside').getByRole('button', { name: /close channel list/i }).click()
+  await mobilePage.waitForTimeout(300)
+
+  // The Channels view is reached from the header's view tabs, which are
+  // icon-only on a phone but always present.
+  await mobilePage.getByRole('tab', { name: 'Channels' }).click()
+  await mobilePage.waitForTimeout(600)
+
+  const channelsOptions = await mobilePage.evaluate(() => {
+    const options = [...document.querySelectorAll('[role="option"]')]
+    return {
+      total: options.length,
+      inDrawer: options.filter((option) => option.closest('aside')).length,
+      inPage: options.filter((option) => option.closest('main')).length,
+    }
+  })
+
+  check(
+    'the channels view gives the listbox to the inline list',
+    channelsOptions.inDrawer === 0 && channelsOptions.inPage > 0,
+    `${channelsOptions.inDrawer} in the drawer, ${channelsOptions.inPage} in the page`,
   )
 
   check(
     'the options are all in the list that is on screen',
-    optionLocation.total === optionLocation.inPage,
-    `${optionLocation.total} options, ${optionLocation.inPage} in the page`,
+    channelsOptions.total === channelsOptions.inPage,
+    `${channelsOptions.total} options, ${channelsOptions.inPage} in the page`,
+  )
+
+  check(
+    'there is still exactly one listbox',
+    (await mobilePage.locator('[role="listbox"]').count()) === 1,
+    `${await mobilePage.locator('[role="listbox"]').count()} listboxes`,
   )
 
   // Opening the drawer gives the drawer back its place in the tree.

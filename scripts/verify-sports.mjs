@@ -557,8 +557,19 @@ async function main() {
     const channelButtons = await page.locator('[data-testid="match-channel-button"]').count()
     check(
       'the sports channels are offered as a fallback',
-      channelButtons === 4,
+      channelButtons >= 4,
       String(channelButtons),
+    )
+
+    // The curated sports channels are among them. The count is not exact,
+    // because the iptv-org catalogue is loaded alongside them.
+    const fallbackNames = await page.$$eval('[data-testid="match-channel-button"]', (items) =>
+      items.map((item) => item.textContent ?? ''),
+    )
+    check(
+      'the curated sports channel is offered as a fallback',
+      fallbackNames.some((name) => name.includes('Sky Sports Main Event')),
+      fallbackNames.slice(0, 5).join(', '),
     )
 
     // Picking a server starts it playing.
@@ -585,7 +596,7 @@ async function main() {
     check('a match with no server offers no servers', noServer === 0, String(noServer))
 
     const fallbackShown = await page.locator('[data-testid="match-channel-button"]').count()
-    check('the fallback channels are still offered', fallbackShown === 4, String(fallbackShown))
+    check('the fallback channels are still offered', fallbackShown >= 4, String(fallbackShown))
 
     await page.keyboard.press('Escape')
     await page.waitForSelector('[data-testid="match-stream-drawer"]', { state: 'detached', timeout: 5000 })
