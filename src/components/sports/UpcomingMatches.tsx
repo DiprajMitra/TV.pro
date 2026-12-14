@@ -43,14 +43,6 @@ export function UpcomingMatches({
   onSelect,
   onSelectChannel,
 }: UpcomingMatchesProps) {
-  // A tick that forces a re-render once a second, so the countdowns move.
-  const [, setTick] = useState(0)
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-
   /**
    * The fixtures, soonest first.
    *
@@ -117,7 +109,6 @@ interface UpcomingRowProps {
  * one button, and the channels that carry it are shortcuts beside it.
  */
 function UpcomingRow({ match, channels, onSelect, onSelectChannel }: UpcomingRowProps) {
-  const countdown = countdownFor(match)
   const competition = competitionByKey(matchCompetition(match))
 
   /**
@@ -148,12 +139,7 @@ function UpcomingRow({ match, channels, onSelect, onSelectChannel }: UpcomingRow
           <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-accent-soft">
             {competition?.abbreviation ?? match.league.abbreviation}
           </span>
-          <span
-            data-testid="upcoming-countdown"
-            className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-bold tabular-nums tracking-wide text-accent-soft ring-1 ring-inset ring-accent/20"
-          >
-            {countdown.label}
-          </span>
+          <Countdown match={match} />
         </span>
 
         <span className="mt-1 flex items-center gap-1.5">
@@ -194,6 +180,50 @@ function UpcomingRow({ match, channels, onSelect, onSelectChannel }: UpcomingRow
         </div>
       )}
     </li>
+  )
+}
+
+interface CountdownProps {
+  match: SportsMatch
+}
+
+/**
+ * The time left before a fixture kicks off.
+ *
+ * The countdown owns its own tick rather than sharing one with the list.
+ * A shared tick meant every fixture re-rendered — and with it the league
+ * pills and the channel grid beside them — once a second, which was both
+ * wasteful and enough movement to make the page feel unsteady. Only the
+ * badge moves now.
+ *
+ * The tick is a second, but the label only changes once a minute, so the
+ * badge is re-rendered only when the text it shows actually changes.
+ */
+function Countdown({ match }: CountdownProps) {
+  // The label is the state: it changes only when the text changes, so the
+  // badge re-renders about once a minute rather than once a second.
+  const [label, setLabel] = useState(() => countdownFor(match).label)
+
+  useEffect(() => {
+    // The fixture may have changed underneath — a new kickoff time — so the
+    // label is refreshed straight away rather than waiting for the tick.
+    setLabel(countdownFor(match).label)
+
+    const timer = window.setInterval(() => {
+      const next = countdownFor(match).label
+      setLabel((current) => (current === next ? current : next))
+    }, 1000)
+
+    return () => window.clearInterval(timer)
+  }, [match])
+
+  return (
+    <span
+      data-testid="upcoming-countdown"
+      className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-bold tabular-nums tracking-wide text-accent-soft ring-1 ring-inset ring-accent/20"
+    >
+      {label}
+    </span>
   )
 }
 

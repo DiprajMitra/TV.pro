@@ -89,6 +89,19 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
    */
   const hasFetchedRef = useRef(false)
 
+  /**
+   * How many matches are on screen.
+   *
+   * The count is held in a ref rather than read from state, because the
+   * fetch callback needs it to decide whether a failure should clear the
+   * view — and a callback that depends on the match count is a callback
+   * that changes whenever the matches change. That change re-ran the
+   * effect that starts the fetch, so the feed was requested again, and
+   * again, and again: a refetch loop that also re-rendered the whole
+   * dashboard on every pass.
+   */
+  const matchCountRef = useRef(matches.length)
+
   /** Fetches the scores. */
   const load = useCallback(async () => {
     // A refresh that supersedes an in-flight request cancels the old one.
@@ -108,6 +121,7 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
       if (controller.signal.aborted) return
 
       setMatches(feed.matches)
+      matchCountRef.current = feed.matches.length
       setWarnings(feed.warnings)
       setError(feed.warnings.length > 0 ? feed.warnings.join(' · ') : null)
       setStatus('ready')
@@ -123,7 +137,7 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
       // A failed fetch that leaves the cached matches on screen is a much
       // better outcome than an empty hub, so the cache is kept and the
       // error is reported alongside it.
-      if (matches.length === 0) {
+      if (matchCountRef.current === 0) {
         setStatus('error')
         setError('Could not reach the scores feed.')
       } else {
@@ -132,7 +146,7 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
     } finally {
       if (inFlightRef.current === controller) inFlightRef.current = null
     }
-  }, [leagues, proxyBase, matches.length])
+  }, [leagues, proxyBase])
 
   // The first fetch, and any refresh after it.
   useEffect(() => {
