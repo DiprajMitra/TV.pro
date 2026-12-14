@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SportsFeed, SportsMatch } from '../types/sports'
 import { fetchScores, groupMatches } from '../utils/sportsApi'
 import { SPORTS_LEAGUES } from '../types/sports'
+import { clearCachedScores, loadCachedScores, saveCachedScores } from '../utils/sportsCache'
 
 /**
  * How often the live scores are refreshed.
@@ -56,8 +57,17 @@ export interface SportsState {
  * @param proxyBase The CORS proxy used when the direct fetch is blocked.
  */
 export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsState {
-  const [matches, setMatches] = useState<SportsMatch[]>([])
-  const [status, setStatus] = useState<SportsStatus>('idle')
+  /**
+   * The cached matches, read once when the hook is created.
+   *
+   * The cache is what makes a reload bearable: the feed costs twenty-four
+   * requests across six leagues and four days, and a visitor who reloads
+   * the page should see the cards immediately rather than a spinner.
+   */
+  const cached = useMemo(() => loadCachedScores<SportsMatch[]>(), [])
+
+  const [matches, setMatches] = useState<SportsMatch[]>(cached ?? [])
+  const [status, setStatus] = useState<SportsStatus>(cached ? 'ready' : 'idle')
   const [error, setError] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
@@ -103,14 +113,26 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
       setStatus('ready')
       setLastUpdatedAt(Date.now())
       hasFetchedRef.current = true
+
+      // The scores are cached so the next load of the page starts with
+      // them on screen instead of a spinner.
+      saveCachedScores(feed.matches)
     } catch {
       if (controller.signal.aborted) return
-      setStatus('error')
-      setError('Could not reach the scores feed.')
+
+      // A failed fetch that leaves the cached matches on screen is a much
+      // better outcome than an empty hub, so the cache is kept and the
+      // error is reported alongside it.
+      if (matches.length === 0) {
+        setStatus('error')
+        setError('Could not reach the scores feed.')
+      } else {
+        setError('Could not refresh the scores — showing the last known ones.')
+      }
     } finally {
       if (inFlightRef.current === controller) inFlightRef.current = null
     }
-  }, [leagues, proxyBase])
+  }, [leagues, proxyBase, matches.length])
 
   // The first fetch, and any refresh after it.
   useEffect(() => {
@@ -146,6 +168,9 @@ export function useSports(leagues = SPORTS_LEAGUES, proxyBase?: string): SportsS
 
   /** Re-fetches the scores now. */
   const refresh = useCallback(() => {
+    // The cache is dropped first, so a refresh really does go to the feed
+    // rather than serving what was already stored.
+    clearCachedScores()
     void load()
   }, [load])
 
