@@ -7,6 +7,16 @@ interface MiniPlayerProps {
   channel: Channel | null
   /** True when the playing stream is a live stream. */
   isLive: boolean
+  /**
+   * True when the player is on the compact (Home) view.
+   *
+   * The compact player is capped in height, so the placeholder has to be
+   * capped the same way. A placeholder that is taller than the player it
+   * replaces makes the page grow when the player docks, which moves the
+   * content below it, which moves the marker the dock decision is made
+   * from — and the player flickers in and out of the corner.
+   */
+  compact?: boolean
   /** Called when the viewer wants the full player back. */
   onExpand: () => void
 }
@@ -19,11 +29,15 @@ interface MiniPlayerProps {
  * corner and this card takes its place in the flow, so the viewer can still
  * see which channel is playing while browsing the list.
  */
-export function MiniPlayer({ channel, isLive, onExpand }: MiniPlayerProps) {
+export function MiniPlayer({ channel, isLive, compact = false, onExpand }: MiniPlayerProps) {
   return (
     <div
       data-testid="mini-player-placeholder"
-      className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-xl border border-white/10 bg-ink-900/60 p-4 text-center"
+      className={`flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-xl border border-white/10 bg-ink-900/60 p-4 text-center ${
+        // The same cap the compact player carries, so the space this
+        // placeholder holds is exactly the space the player held.
+        compact ? 'mx-auto max-h-[42vh]' : ''
+      }`}
     >
       {channel ? (
         <>

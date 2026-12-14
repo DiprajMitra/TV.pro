@@ -418,6 +418,89 @@ async function main() {
     check('the placeholder disappears when the player is restored', true)
 
     // ---------------------------------------------------------------------
+    console.log('\nThe auto-docking player')
+    // ---------------------------------------------------------------------
+
+    // The player docks on its own once it has scrolled out of view, and
+    // comes back when it is scrolled to. Two things used to go wrong.
+    //
+    // It flickered. The dock decision was made by observing a marker that
+    // sat below the player — and the player itself moved that marker,
+    // because docking took the player out of the flow. Each round trip
+    // changed the page's height, the page grew and shrank under the
+    // viewer's finger, and the player flipped in and out of the corner
+    // seven times over a short scroll.
+    //
+    // And it appeared as a popup while the player was still on screen. The
+    // old threshold docked the player once its bottom edge passed 60% of
+    // the way down the column, which is nowhere near "out of view".
+    const docking = await page.evaluate(async () => {
+      const main = document.querySelector('main')
+      const player = document.querySelector('[data-testid="video-player"]')
+
+      // The playlist has to have settled, or the page's height is still
+      // changing for reasons that have nothing to do with docking.
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+
+      let flips = 0
+      let last = player.dataset.mini
+      const observer = new MutationObserver(() => {
+        if (player.dataset.mini !== last) {
+          flips += 1
+          last = player.dataset.mini
+        }
+      })
+      observer.observe(player, { attributes: true, attributeFilter: ['data-mini'] })
+
+      const heightBefore = main.scrollHeight
+
+      for (let step = 0; step < 30; step += 1) {
+        main.scrollTop += 40
+        await new Promise((resolve) => setTimeout(resolve, 35))
+      }
+
+      const heightAfter = main.scrollHeight
+      observer.disconnect()
+
+      return { flips, heightBefore, heightAfter }
+    })
+
+    check(
+      'the player does not flicker while the page scrolls',
+      docking.flips <= 1,
+      `${docking.flips} state changes`,
+    )
+
+    check(
+      'docking the player does not change the page height',
+      Math.abs(docking.heightAfter - docking.heightBefore) <= 1,
+      `${docking.heightBefore} → ${docking.heightAfter}`,
+    )
+
+    // At the top of the page the player must be in the page, not floating
+    // in the corner.
+    const atTop = await page.evaluate(async () => {
+      const main = document.querySelector('main')
+      const player = document.querySelector('[data-testid="video-player"]')
+
+      main.scrollTop = 0
+      await new Promise((resolve) => setTimeout(resolve, 500))
+
+      const rect = player.getBoundingClientRect()
+      return {
+        mini: player.dataset.mini,
+        visible: rect.bottom > 0 && rect.top < window.innerHeight,
+      }
+    })
+
+    check('the player is in the page at the top', atTop.mini === 'false', JSON.stringify(atTop))
+    check(
+      'the player is on screen at the top',
+      atTop.visible === true,
+      JSON.stringify(atTop),
+    )
+
+    // ---------------------------------------------------------------------
     console.log('\nTheater mode')
     // ---------------------------------------------------------------------
 

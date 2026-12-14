@@ -67,6 +67,23 @@ interface VideoPlayerProps {
    * the DOM, so playback and audio are uninterrupted.
    */
   placeholder?: React.ReactNode
+  /**
+   * Called with the player's container as it mounts and unmounts.
+   *
+   * The App measures this element to decide whether the player has scrolled
+   * out of view. Handing it over is more reliable than measuring it from
+   * outside, because this is the element that carries the position.
+   */
+  onContainer?: (element: HTMLDivElement | null) => void
+  /**
+   * Called with the player's slot in the page flow as it mounts and
+   * unmounts.
+   *
+   * This is the element the App measures to decide whether the player has
+   * scrolled away. It stays where it is when the player docks, so measuring
+   * it cannot be affected by the docking itself.
+   */
+  onStage?: (element: HTMLDivElement | null) => void
   /** Called when the mini player is expanded back into the page. */
   onExpand?: () => void
 }
@@ -81,6 +98,16 @@ export interface VideoPlayerHandle {
   togglePlay: () => void
   toggleMute: () => void
   toggleFullscreen: () => void
+  /**
+   * The slot the player holds in the page flow.
+   *
+   * The App measures this to decide whether the player has scrolled out of
+   * view and should dock in the corner. The stage is exposed rather than
+   * the container, because the container becomes `position: fixed` when the
+   * player docks — measuring it then reports a docked player as sitting at
+   * the bottom of the screen, and the two states flip back and forth.
+   */
+  stage: () => HTMLDivElement | null
 }
 
 const CONTROLS_HIDE_DELAY = 2800
@@ -186,15 +213,52 @@ export function VideoPlayer(
     mini = false,
     compact = false,
     placeholder,
+    onContainer,
+    onStage,
     onExpand,
   }: VideoPlayerProps,
   ref: React.Ref<VideoPlayerHandle>,
 ) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
   /** The element that holds the player's place in the page flow. */
-  const stageRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
+
+  /**
+   * Keeps the local container ref and hands the element to the App.
+   *
+   * The App measures the *stage* — the slot the player holds in the page
+   * flow — to decide whether the player has scrolled away. The stage is the
+   * right element to measure: the container becomes `position: fixed` when
+   * the player docks, so measuring it would report a docked player as being
+   * at the bottom of the screen and undock it again, and the two states
+   * would flip back and forth.
+   *
+   * The container is still handed over, because it is the element that
+   * carries the player's own box.
+   */
+  const setContainer = useCallback(
+    (element: HTMLDivElement | null) => {
+      containerRef.current = element
+      onContainer?.(element)
+    },
+    [onContainer],
+  )
+
+  /**
+   * Keeps the local stage ref and hands the element to the App.
+   *
+   * The stage is the slot the player holds in the page flow. It does not
+   * move when the player docks, which is what makes it safe to measure.
+   */
+  const setStage = useCallback(
+    (element: HTMLDivElement | null) => {
+      stageRef.current = element
+      onStage?.(element)
+    },
+    [onStage],
+  )
 
   /**
    * The teardown for the attach that is in flight.
@@ -697,7 +761,12 @@ export function VideoPlayer(
   // drive them without lifting any state out of the player.
   useImperativeHandle(
     ref,
-    () => ({ togglePlay, toggleMute, toggleFullscreen }),
+    () => ({
+      togglePlay,
+      toggleMute,
+      toggleFullscreen,
+      stage: () => stageRef.current,
+    }),
     [togglePlay, toggleMute, toggleFullscreen],
   )
 
@@ -802,13 +871,13 @@ export function VideoPlayer(
 
   return (
     <div
-      ref={stageRef}
+      ref={setStage}
       data-testid="video-stage"
       className="relative w-full"
     >
     {placeholder}
     <div
-      ref={containerRef}
+      ref={setContainer}
       data-testid="video-player"
       data-mini={mini ? 'true' : 'false'}
       className={`group overflow-hidden bg-black ring-1 ring-white/10 ${

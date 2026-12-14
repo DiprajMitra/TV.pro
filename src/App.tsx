@@ -357,13 +357,23 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null)
 
   /**
-   * A sentinel that stays in the flow just below the player.
+   * The player's slot in the page flow, measured to decide whether it is
+   * still on screen.
    *
-   * The player itself becomes `position: fixed` in mini mode, and a fixed
-   * element no longer scrolls — so observing it would fire once and never
-   * again. This sentinel keeps moving, which keeps the observer working.
+   * The player's own container is `position: fixed` in mini mode, so
+   * measuring it would report a docked player as sitting at the bottom of
+   * the screen and undock it again — the two states would flip back and
+   * forth on every scroll. The slot stays where it is when the player
+   * docks, so measuring it is safe.
    */
-  const playerSentinelRef = useRef<HTMLDivElement>(null)
+  const playerStageRef = useRef<HTMLDivElement | null>(null)
+
+  // The player hands its slot over as soon as it is mounted, so the
+  // measurement below has something to measure even before the first
+  // scroll event.
+  const attachPlayerStage = useCallback((element: HTMLDivElement | null) => {
+    playerStageRef.current = element
+  }, [])
 
 
   /** Stream status per channel id, plus the batch probe runner. */
@@ -1036,36 +1046,60 @@ export default function App() {
     })
   }, [])
 
-  // Watch the sentinel to notice when the main player scrolls away.
+  /**
+   * Notices when the player scrolls out of view, and docks it.
+   *
+   * The decision is made by measuring the player's own box against the
+   * scrolling column, rather than by observing a marker that sits below it.
+   * That matters for two reasons.
+   *
+   * The marker moved when the player docked: the player leaves the flow, so
+   * everything below it moves up, so the marker moves, so the observer fires
+   * again. Each round trip changed the page's height, and the page grew and
+   * shrank under the viewer's finger — the flicker. Measuring the player
+   * directly has no such feedback, because the player's box is where the
+   * viewer put it.
+   *
+   * And the threshold is honest about it. The player is only considered
+   * gone once its bottom edge has passed the top of the column, so a small
+   * scroll never docks it and the player never appears as a popup while it
+   * is still on screen.
+   */
   useEffect(() => {
-    const sentinel = playerSentinelRef.current
     const root = mainRef.current
-    if (!sentinel || !root) return
+    if (!root) return
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[entries.length - 1]
-        if (!entry) return
+    const measure = () => {
+      const box = playerStageRef.current ?? playerRef.current?.stage() ?? null
+      if (!box) return
 
-        // A column that cannot scroll cannot hide the player. The observer's
-        // bottom margin means the sentinel sits below the threshold on a
-        // short page even though the player is entirely on screen — docking
-        // it there would hide the player for no reason.
-        const canScroll = root.scrollHeight > root.clientHeight + 1
-        if (!canScroll) {
-          setPlayerOutOfView(false)
-          return
-        }
+      // A column that cannot scroll cannot hide the player. Docking it
+      // there would take the player off the screen for no reason.
+      if (root.scrollHeight <= root.clientHeight + 1) {
+        setPlayerOutOfView(false)
+        return
+      }
 
-        setPlayerOutOfView(!entry.isIntersecting)
-      },
-      // Fire once the player has genuinely scrolled past, rather than the
-      // moment its bottom edge peeks out.
-      { root, rootMargin: '0px 0px -40% 0px', threshold: 0 },
-    )
+      const rect = box.getBoundingClientRect()
+      const rootRect = root.getBoundingClientRect()
 
-    observer.observe(sentinel)
-    return () => observer.disconnect()
+      // The player is out of view once its bottom edge has passed the top
+      // of the scrolling column. Comparing the two boxes keeps the
+      // measurement correct whatever the column's own offset is.
+      const gone = rect.bottom <= rootRect.top
+
+      setPlayerOutOfView((current) => (current === gone ? current : gone))
+    }
+
+    measure()
+
+    root.addEventListener('scroll', measure, { passive: true })
+    window.addEventListener('resize', measure)
+
+    return () => {
+      root.removeEventListener('scroll', measure)
+      window.removeEventListener('resize', measure)
+    }
   }, [])
 
   // Restore the last watched channel once channels are available.
@@ -1497,11 +1531,13 @@ export default function App() {
                   onLiveChange={setIsLiveStream}
                   onPiPChange={setPiPActive}
                   mini={miniActive}
+                  onStage={attachPlayerStage}
                   placeholder={
                     miniActive ? (
                       <MiniPlayer
                         channel={activeChannel}
                         isLive={isLiveStream}
+                        compact={view === 'home'}
                         onExpand={expandPlayer}
                       />
                     ) : null
@@ -1511,9 +1547,9 @@ export default function App() {
               </div>
 
               {/* A marker that stays in the flow just below the player. It
-                  keeps moving while the player is docked, which is what lets
-                  the observer notice when the player scrolls away. */}
-              <div ref={playerSentinelRef} aria-hidden="true" className="h-px w-full" />
+                  keeps the guide and the rest of the column in the same place
+                  whether the player is docked or not. */}
+              <div aria-hidden="true" className="h-px w-full" />
 
               {/* The guide sits below the sentinel, so adding it never moves
                   the sentinel relative to the player. */}
