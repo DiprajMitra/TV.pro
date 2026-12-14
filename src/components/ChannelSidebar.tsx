@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { Activity, AlertTriangle, EyeOff, ListFilter, Loader2, Search, Star, X } from 'lucide-react'
 import type { Channel, ChannelStatus } from '../types'
 import { FEATURED_GROUP } from '../types/admin'
+import { splitGroups } from '../utils/channelSort'
 import ChannelListItem from './ChannelListItem'
 import RecentChannels from './RecentChannels'
 
@@ -38,6 +39,11 @@ interface ChannelSidebarProps {
    * renders an inline copy of the channel list, and two listboxes holding
    * the same options would have a screen reader announce every channel
    * twice. The sidebar owns the semantics; the inline list is a plain list.
+   *
+   * But exactly one list must carry it, not zero: when the inline copy is
+   * not on the page — the dashboard and the sports hub do not render one —
+   * the sidebar keeps the role, so the arrow keys still move the selection
+   * and a screen reader still says "3 of 240".
    */
   asListbox?: boolean
   onSearchChange: (value: string) => void
@@ -77,9 +83,11 @@ export function ChannelSidebar({
   const groups = useMemo(() => {
     const map = new Map<string, number>()
     for (const channel of channels) {
-      const group = channel.group.trim()
-      if (!group) continue
-      map.set(group, (map.get(group) ?? 0) + 1)
+      // A provider's group can name several categories at once, so the
+      // group is split into them and the channel is counted under each.
+      for (const group of splitGroups(channel.group)) {
+        map.set(group, (map.get(group) ?? 0) + 1)
+      }
     }
 
     // The featured group is pinned to the top of the filter list, whatever

@@ -1,4 +1,4 @@
-import type { Channel, ParsedPlaylist } from '../types'
+import type { Channel, ParsedPlaylist, StreamSource } from '../types'
 
 /**
  * Parser for extended M3U / M3U8 playlists.
@@ -259,4 +259,100 @@ export function extractGroups(channels: Channel[]): string[] {
   }
 
   return groups
+}
+
+/**
+ * The key two entries must share to be treated as the same channel.
+ *
+ * The name is matched case-insensitively and without its decoration, because
+ * providers spell the same channel several ways: "Sky Sports Main Event",
+ * "Sky Sports Main Event HD", "SKY SPORTS MAIN EVENT". Stripping the
+ * resolution suffix and the surrounding punctuation leaves the channel's
+ * identity.
+ */
+function serverGroupKey(name: string): string {
+  return name
+    .toLowerCase()
+    // A trailing resolution, quality or language marker is decoration.
+    .replace(/\b(uhd|fhd|hd|sd|4k|1080p?|720p?|576p?|480p?|raw|backup|feed|alternative|alt)\b/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+/**
+ * Groups channels that share a name into one channel with several servers.
+ *
+ * Providers publish the same channel on more than one URL — an HD rendition
+ * and an SD one, or the same feed on two CDNs. Listed separately, the viewer
+ * sees a channel list padded with near-duplicates and has to guess which one
+ * to open; listed together, the player can fall back to the next server when
+ * the first one fails.
+ *
+ * Only channels whose *decoration-stripped* names agree are merged, and a
+ * channel that already has servers of its own is never merged into another.
+ * The first entry seen wins the position, logo and group, so the order the
+ * provider published is preserved.
+ *
+ * A channel with only one URL is returned untouched — no empty `sources`
+ * array is attached, because "this channel has one server" and "this channel
+ * has no server list" are different things.
+ */
+export function mergeServers(channels: Channel[]): Channel[] {
+  /** The merged channel for each group key. */
+  const merged = new Map<string, Channel>()
+  /** The order the groups were first seen in. */
+  const order: string[] = []
+
+  for (const channel of channels) {
+    // A channel that already carries a server list is a curated one — the
+    // admin attached those servers on purpose, and merging it away would
+    // throw away that curation.
+    if (channel.sources && channel.sources.length > 0) {
+      const key = ` curated:${channel.id}`
+      merged.set(key, channel)
+      order.push(key)
+      continue
+    }
+
+    const key = serverGroupKey(channel.name)
+    const existing = merged.get(key)
+
+    if (!existing) {
+      merged.set(key, channel)
+      order.push(key)
+      continue
+    }
+
+    // The same channel on a second URL: keep the first one's identity and
+    // record the new URL as another server.
+    const sources = sourcesOf(existing)
+    const alreadyListed = sources.some((source) => source.url === channel.url)
+
+    if (!alreadyListed) {
+      sources.push({
+        url: channel.url,
+        label: `Server ${sources.length + 1}`,
+        proxyMode: null,
+        order: sources.length,
+      })
+    }
+
+    // The server list is attached either way. A channel that reached this
+    // point has been seen twice, so it has a server list even when the two
+    // entries named the same URL — a channel with one server and a channel
+    // with no server list are different things.
+    merged.set(key, { ...existing, sources })
+  }
+
+  return order.map((key) => merged.get(key)!).filter(Boolean)
+}
+
+/**
+ * The channel's server list, or a single-entry list built from its URL.
+ *
+ * Used so the caller never has to handle both shapes.
+ */
+export function sourcesOf(channel: Channel): StreamSource[] {
+  if (channel.sources && channel.sources.length > 0) return channel.sources
+  return [{ url: channel.url, label: 'Server 1', proxyMode: null, order: 0 }]
 }

@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Globe,
+  Home,
   Keyboard,
   ListVideo,
   Loader2,
@@ -30,7 +31,9 @@ import ProxySwitcher from './components/ProxySwitcher'
 import SettingsModal from './components/SettingsModal'
 import ShortcutHelp from './components/ShortcutHelp'
 import EpgPanel from './components/EpgPanel'
+import ServerSwitcher from './components/ServerSwitcher'
 import SportsHub from './components/sports/SportsHub'
+import DashboardView from './components/DashboardView'
 import type {
   Channel,
   ParsedPlaylist,
@@ -38,10 +41,11 @@ import type {
   PlaylistSource,
   ProxyEndpoint,
   ProxyMode,
+  StreamSource,
 } from './types'
 import type { FeaturedMatchLink } from './types/sports'
 import { PROXY_MODE_LABELS } from './types'
-import { looksLikePlaylist, parseM3U } from './utils/m3uParser'
+import { looksLikePlaylist, mergeServers, parseM3U } from './utils/m3uParser'
 import {
   fetchPlaylistText,
   resolveProxyBase,
@@ -75,6 +79,7 @@ import {
   upsertPlaylist,
 } from './utils/storage'
 import { searchChannels } from './utils/channelSearch'
+import { channelIsInCategory } from './utils/channelSort'
 import { useStreamStatus } from './hooks/useStreamStatus'
 import { useEpg } from './hooks/useEpg'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
@@ -82,6 +87,7 @@ import { useAdminContent, useAdminPlaylistChannels, useSportsPlaylistChannels } 
 import { loadSyncEndpoint } from './utils/adminStorage'
 import { DEMO_PLAYLIST } from './data/demoPlaylist'
 import { useInstallPrompt } from './hooks/useInstallPrompt'
+import { useSportsPlaylist } from './hooks/useSportsPlaylist'
 
 export default function App() {
   /**
@@ -156,6 +162,14 @@ export default function App() {
    */
   const [copiedUrl, setCopiedUrl] = useState(false)
   /**
+   * Which of the active channel's servers is playing.
+   *
+   * Zero is the channel's primary URL. The index resets whenever a new
+   * channel is picked, because a server index that belonged to the previous
+   * channel would point at an unrelated stream.
+   */
+  const [sourceIndex, setSourceIndex] = useState(0)
+  /**
    * True while the viewport is narrower than the desktop breakpoint.
    *
    * The sidebar is a slide-over drawer below the breakpoint and a permanent
@@ -173,9 +187,15 @@ export default function App() {
   /**
    * Which view the main stage is showing.
    *
-   * `channels` is the ordinary channel list; `sports` is the Sports Hub.
+   * `home` is the sports-first dashboard — the matches that are on right now,
+   * the categories, and the channel grid. `channels` is the ordinary channel
+   * list; `sports` is the Sports Hub.
+   *
+   * The dashboard is the default because a visitor arrives at a sports app.
+   * The old first screen was a channel list and a "load a playlist" message,
+   * which is the wrong first impression.
    */
-  const [view, setView] = useState<'channels' | 'sports'>('channels')
+  const [view, setView] = useState<'home' | 'channels' | 'sports'>('home')
 
   /**
    * The shared-store endpoint the curated content is read from.
@@ -214,6 +234,21 @@ export default function App() {
   const sportsPlaylistChannels = useSportsPlaylistChannels(adminContent.sportsPlaylists)
 
   /**
+   * The sports catalogue, fetched on the first visit.
+   *
+   * A visitor arrives at a sports app. Showing them an empty channel list
+   * and asking them to go and find a playlist is the wrong first impression,
+   * so the iptv-org sports channels are fetched for them and narrowed to the
+   * sports entries.
+   *
+   * The fetch is skipped when the viewer has already chosen a playlist of
+   * their own — they made a choice, and five hundred more channels pushed in
+   * front of them would only bury it.
+   */
+  const hasOwnPlaylist = userChannels.length > 0
+  const autoSports = useSportsPlaylist(!hasOwnPlaylist)
+
+  /**
    * Why a published playlist could not be loaded, if one could not.
    *
    * A curated playlist that fails is silent otherwise: the sidebar is simply
@@ -249,12 +284,17 @@ export default function App() {
       ...featured,
       ...curated,
       ...sports,
+      // The auto-loaded sports catalogue. It is namespaced so it cannot
+      // collide with a channel from the viewer's own playlist, whose ids
+      // come from the provider's `tvg-id`.
+      ...autoSports.channels.map((channel) => ({ ...channel, id: `auto-${channel.id}` })),
       ...userChannels.filter((channel) => !curatedIds.has(channel.id)),
     ]
   }, [
     adminContent.featured,
     adminPlaylistChannels.channels,
     sportsPlaylistChannels.channels,
+    autoSports.channels,
     userChannels,
   ])
 
@@ -288,8 +328,13 @@ export default function App() {
     // A channel that is in both lists is shown once.
     const curatedIds = new Set(curated.map((channel) => channel.id))
 
-    return [...curated, ...fromPlaylists.filter((channel) => !curatedIds.has(channel.id))]
-  }, [adminContent.sportsChannels, sportsPlaylistChannels.channels])
+    return [
+      ...curated,
+      ...fromPlaylists.filter((channel) => !curatedIds.has(channel.id)),
+      // The auto-loaded catalogue, namespaced so it cannot collide.
+      ...autoSports.channels.map((channel) => ({ ...channel, id: `auto-${channel.id}` })),
+    ]
+  }, [adminContent.sportsChannels, sportsPlaylistChannels.channels, autoSports.channels])
 
   /** The player's imperative handle, used by the keyboard shortcuts. */
   const playerRef = useRef<VideoPlayerHandle>(null)
@@ -501,10 +546,22 @@ export default function App() {
       // rewritten to point at the proxy (the worker does this so segments
       // are fetched through it too). Those are unwrapped back to their
       // origin, so the proxy can be applied afresh at request time.
-      const channels = parsed.channels.map((channel) => {
-        const original = proxied ? unwrapProxiedUrl(channel.url) : null
-        return original ? { ...channel, url: original } : channel
-      })
+      const channels = mergeServers(
+        parsed.channels.map((channel) => {
+          const original = proxied ? unwrapProxiedUrl(channel.url) : null
+          if (!original) return channel
+          // The server list has to be unwrapped too, or the backup servers
+          // would still point at the proxy the playlist happened to be
+          // fetched through.
+          const sources = channel.sources?.map((source) => ({
+            ...source,
+            // `unwrapProxiedUrl` returns null when the URL was not a
+            // proxied one, which means it is already the origin's own URL.
+            url: unwrapProxiedUrl(source.url) ?? source.url,
+          }))
+          return { ...channel, url: original, sources }
+        }),
+      )
 
       setUserChannels(channels)
       setPlaylistMeta({ totalEntries: parsed.totalEntries, warnings: parsed.warnings })
@@ -721,6 +778,9 @@ export default function App() {
     setActiveChannel(channel)
     setPlaybackError(null)
     setSidebarOpen(false)
+    // A server index that belonged to the previous channel would point at an
+    // unrelated stream, so every new channel starts on its primary server.
+    setSourceIndex(0)
     saveLastChannel(channel.id)
     // The channel also goes on the "Recent" list, so coming back to it later
     // does not mean digging through the whole playlist again.
@@ -738,10 +798,22 @@ export default function App() {
    */
   const selectMatchServer = useCallback(
     (server: FeaturedMatchLink) => {
+      // The server's own proxy mode rides on the source rather than in an
+      // attribute, because the player reads the mode from the source it is
+      // playing. An attribute nobody read was a setting that looked real and
+      // did nothing.
+      const source: StreamSource = {
+        url: server.url,
+        label: server.label,
+        proxyMode: server.proxyMode,
+        order: server.order,
+      }
+
       selectChannel({
         id: `match-${server.id}`,
         name: server.label,
         url: server.url,
+        sources: [source],
         logo: '',
         group: 'Featured / Live Matches',
         tvgId: '',
@@ -841,7 +913,7 @@ export default function App() {
     // search only ever runs over the channels the viewer can actually see.
     const narrowed = channels.filter((channel) => {
       if (showFavoritesOnly && !favorites.has(channel.id)) return false
-      if (activeGroup !== 'All' && channel.group !== activeGroup) return false
+      if (activeGroup !== 'All' && !channelIsInCategory(channel, activeGroup)) return false
       // The offline filter runs last so it only ever narrows the result set.
       // Channels that have not been checked yet are kept — "unknown" means
       // "not known to be offline", not "offline".
@@ -1048,41 +1120,62 @@ export default function App() {
 
         <div className="flex-1" />
 
-        {/* The two views of the main stage. */}
+        {/* The three views of the main stage. On a phone the labels are
+            dropped and only the icons are shown, so the bar still fits
+            beside the header's controls — but it is never hidden, because
+            the channels view is unreachable without it. */}
         <div
           role="tablist"
           aria-label="Player views"
-          className="mr-1 hidden items-center gap-1 rounded-lg bg-white/5 p-0.5 sm:flex"
+          className="mr-1 flex items-center gap-1 rounded-lg bg-white/5 p-0.5"
         >
           <button
             type="button"
             role="tab"
+            aria-selected={view === 'home'}
+            aria-label="Home"
+            onClick={() => setView('home')}
+            data-testid="nav-home"
+            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-200 sm:px-2.5 ${
+              view === 'home'
+                ? 'bg-accent/15 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Home className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Home</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={view === 'channels'}
+            aria-label="Channels"
             onClick={() => setView('channels')}
             data-testid="nav-channels"
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-200 ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-200 sm:px-2.5 ${
               view === 'channels'
                 ? 'bg-white/10 text-white'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <ListVideo className="h-3.5 w-3.5" />
-            Channels
+            <span className="hidden sm:inline">Channels</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={view === 'sports'}
+            aria-label="Sports"
             onClick={() => setView('sports')}
             data-testid="nav-sports"
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-200 ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-200 sm:px-2.5 ${
               view === 'sports'
                 ? 'bg-accent/15 text-white'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <Trophy className="h-3.5 w-3.5" />
-            Sports
+            <span className="hidden sm:inline">Sports</span>
           </button>
         </div>
 
@@ -1272,7 +1365,7 @@ export default function App() {
               hideOffline={hideOffline}
               loadError={curatedLoadError}
               recentChannels={recentChannels}
-              asListbox={!isNarrow}
+              asListbox={!isNarrow || view !== 'channels'}
               onSearchChange={setSearchQuery}
               onGroupChange={setActiveGroup}
               onSelect={selectChannel}
@@ -1306,6 +1399,14 @@ export default function App() {
                     <span className="hidden truncate sm:inline">{activeChannel.url}</span>
                   </p>
                 </div>
+
+                {/* The server picker — only shown when the channel really has
+                    more than one server to choose between. */}
+                <ServerSwitcher
+                  channel={activeChannel}
+                  activeIndex={sourceIndex}
+                  onSelect={setSourceIndex}
+                />
                 <button
                   type="button"
                   onClick={() => toggleFavorite(activeChannel)}
@@ -1372,7 +1473,9 @@ export default function App() {
                 <VideoPlayer
                   ref={playerRef}
                   channel={activeChannel}
+                  sourceIndex={sourceIndex}
                   onError={handlePlaybackError}
+                  compact={view === 'home'}
                   proxyMode={proxyMode}
                   proxyBase={activeProxyBase}
                   onProxyModeChange={changeProxyMode}
@@ -1455,6 +1558,25 @@ export default function App() {
             </div>
           </div>
 
+          {/* The dashboard — the sports-first home screen. The player stays
+              above it, so picking anything plays without leaving the page. */}
+          {view === 'home' && (
+            <div className="border-t border-white/10 px-3 py-4 sm:px-6 sm:py-5">
+              <DashboardView
+                channels={channels}
+                activeChannelId={activeChannel?.id ?? null}
+                favorites={favorites}
+                statuses={streamStatus.statuses}
+                serversByMatch={adminContent.matchServers}
+                showAllChannelsOnMatchCards={adminContent.showAllChannelsOnMatchCards}
+                proxyBase={activeProxyBase}
+                onSelectChannel={selectChannel}
+                onToggleFavorite={toggleFavorite}
+                onSelectServer={selectMatchServer}
+              />
+            </div>
+          )}
+
           {/* The Sports Hub — its own view of the main stage, beside the
               channel list. The player stays above it, so picking a match
               plays without leaving the page. */}
@@ -1472,7 +1594,11 @@ export default function App() {
             </div>
           )}
 
-          {/* Channel list — inline on mobile, in the drawer; the sidebar owns it on desktop */}
+          {/* Channel list — inline on mobile, in the drawer; the sidebar owns it
+              on desktop. It is only shown on the Channels view: the dashboard
+              has its own grid, and showing both would put two lists of the
+              same channels on one screen. */}
+          {view === 'channels' && (
           <div className="border-t border-white/10 lg:hidden">
             <div className="flex items-center justify-between px-4 py-3">
               <span className="text-sm font-semibold text-white">
@@ -1535,6 +1661,7 @@ export default function App() {
               )}
             </div>
           </div>
+          )}
         </main>
       </div>
 

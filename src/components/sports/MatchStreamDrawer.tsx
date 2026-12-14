@@ -2,7 +2,8 @@ import { useEffect, useMemo } from 'react'
 import { Radio, Server, Tv, X } from 'lucide-react'
 import type { Channel } from '../../types'
 import type { FeaturedMatchLink, SportsMatch } from '../../types/sports'
-import { formatKickoffLong } from '../../utils/sportsFormat'
+import { formatKickoffLong, channelCarries } from '../../utils/sportsFormat'
+import { competitionForEspnSlug } from '../../utils/competitions'
 import ChannelLogo from '../ChannelLogo'
 
 interface MatchStreamDrawerProps {
@@ -65,22 +66,31 @@ export function MatchStreamDrawer({
   /**
    * The channels shown beneath the servers.
    *
-   * They are filtered by the match's own league when the admin has tagged
-   * them with one, so a Premier League match offers the Premier League
-   * channels first — but every sports channel stays available, because the
-   * admin's tags are a guide rather than a rule.
+   * They are filtered by the match's own competition when the channels say
+   * which competition they carry, so a Premier League match offers the
+   * Premier League channels first — but every sports channel stays
+   * available, because the tags are a guide rather than a rule.
+   *
+   * Both sides are compared on the canonical competition key rather than on
+   * their text, so a channel the admin tagged "Premier League" and a match
+   * the feed calls "English Premier League" are recognised as the same
+   * competition.
+   *
+   * A channel counts as carrying the competition when the competition is
+   * anywhere in its list, not only when it is the channel's own. The
+   * Premier League in the Arab world is on beIN Sports 1, 2, 4 and 5 at
+   * once, so a beIN Sports 2 channel is offered for a Premier League match
+   * and for a La Liga match alike.
    */
   const channels = useMemo(() => {
     if (!match) return []
 
-    const leagueName = match.league.shortName.toLowerCase()
-    const matching = fallbackChannels.filter(
-      (channel) =>
-        (channel.attributes['sports-league'] ?? '').toLowerCase() === leagueName,
+    const competition = competitionForEspnSlug(match.league.slug)
+    const matching = fallbackChannels.filter((channel) =>
+      channelCarries(channel, competition),
     )
     const rest = fallbackChannels.filter(
-      (channel) =>
-        (channel.attributes['sports-league'] ?? '').toLowerCase() !== leagueName,
+      (channel) => !channelCarries(channel, competition),
     )
 
     return [...matching, ...rest]

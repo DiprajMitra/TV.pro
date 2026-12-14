@@ -26,6 +26,14 @@ interface VideoPlayerProps {
   channel: Channel | null
   /** Called when playback fails, so the parent can surface a summary of the error. */
   onError?: (error: PlaybackError) => void
+  /**
+   * Which of the channel's servers to play.
+   *
+   * Index into `channel.sources`. Left out, the channel's primary URL is
+   * played. The parent owns this so the server picker and the player cannot
+   * disagree about which server is on screen.
+   */
+  sourceIndex?: number
   /** The proxy mode selected in the app, if the parent manages it. */
   proxyMode?: ProxyMode
   /**
@@ -43,6 +51,14 @@ interface VideoPlayerProps {
   onPiPChange?: (active: boolean) => void
   /** Renders the player as a small floating box in the corner. */
   mini?: boolean
+  /**
+   * Caps the player's height.
+   *
+   * On the dashboard the player sits above a wall of content, and a
+   * full-height player would push everything below the fold. The cap keeps
+   * the video watchable while leaving the page something to scroll.
+   */
+  compact?: boolean
   /**
    * Shown in the player's place in the page flow while it is docked.
    *
@@ -161,12 +177,14 @@ export function VideoPlayer(
   {
     channel,
     onError,
+    sourceIndex = 0,
     proxyMode,
     proxyBase,
     onProxyModeChange,
     onLiveChange,
     onPiPChange,
     mini = false,
+    compact = false,
     placeholder,
     onExpand,
   }: VideoPlayerProps,
@@ -201,7 +219,6 @@ export function VideoPlayer(
 
   // The parent may own the mode (so it can persist it); otherwise the player
   // keeps it locally.
-  const effectiveMode = proxyMode ?? fallback.mode
   const setEffectiveMode = useCallback(
     (next: ProxyMode) => {
       if (proxyMode === undefined) fallback.setMode(next)
@@ -212,7 +229,41 @@ export function VideoPlayer(
     [proxyMode, onProxyModeChange],
   )
 
-  const url = channel?.url ?? ''
+  /**
+   * The server the player is about to play.
+   *
+   * The channel's own list wins over the plain `url`, so a channel with
+   * several servers plays the one the viewer picked. A source's own proxy
+   * mode wins over the global one: a provider that only works through the
+   * proxy can say so per server, even when the app is set to direct.
+   */
+  const source = useMemo(() => {
+    if (!channel) return null
+    const list = channel.sources
+    if (!list || list.length === 0) return null
+    // An index past the end of a shortened list would play nothing at all,
+    // so it is clamped rather than trusted.
+    return list[Math.min(Math.max(sourceIndex, 0), list.length - 1)] ?? null
+  }, [channel, sourceIndex])
+
+  const url = source?.url ?? channel?.url ?? ''
+
+  /**
+   * The proxy mode this attempt uses.
+   *
+   * A source that names its own mode overrides the global setting; `null`
+   * means "follow the global setting".
+   */
+  const sourceMode = source?.proxyMode ?? null
+
+  /**
+   * The mode the player actually resolves routes with.
+   *
+   * When the source names its own mode, that mode is used — but only when
+   * the parent is not managing the mode itself, because the parent's choice
+   * is what the viewer sees in the settings.
+   */
+  const effectiveMode = sourceMode ?? proxyMode ?? fallback.mode
 
   /**
    * Loads the stream into the <video> element on a given route.
@@ -474,7 +525,7 @@ export function VideoPlayer(
     }
     // `effectiveMode` is what actually changes when the user switches mode;
     // `reloadToken` forces a fresh attempt after a manual retry.
-  }, [url, effectiveMode, proxyBase, attachStream, reloadToken, startRoute, noteRoute])
+  }, [url, effectiveMode, proxyBase, attachStream, reloadToken, startRoute, noteRoute, sourceIndex])
 
   // Reflect the element's own media events into React state.
   useEffect(() => {
@@ -656,6 +707,15 @@ export function VideoPlayer(
     return PROXY_MODE_LABELS[effectiveMode]
   }, [effectiveMode, activeRoute])
 
+  /**
+   * Whether the viewer can change the proxy mode here.
+   *
+   * A source that names its own mode is routed that way whatever the global
+   * setting says, so offering a control that would have no effect would be a
+   * lie. The badge still shows what is happening.
+   */
+  const proxyModeIsLocked = sourceMode !== null
+
   // Auto-hide the control bar while playing.
   const showControlsTemporarily = useCallback(() => {
     setShowControls(true)
@@ -707,7 +767,7 @@ export function VideoPlayer(
             // order.
             'fixed bottom-4 right-4 z-50 aspect-video w-72 rounded-xl shadow-2xl'
           : 'relative aspect-video w-full rounded-xl shadow-2xl'
-      }`}
+      } ${compact && !mini ? 'max-h-[42vh] mx-auto' : ''}`}
       onMouseMove={showControlsTemporarily}
       onMouseLeave={() => isPlaying && !showSettings && setShowControls(false)}
     >
@@ -726,15 +786,22 @@ export function VideoPlayer(
         <button
           type="button"
           onClick={cycleProxyMode}
-          aria-label={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]}. Click to change.`}
-          title={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]} (click to cycle)`}
+          disabled={proxyModeIsLocked}
+          aria-label={`Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]}.${
+            proxyModeIsLocked ? ' This server has its own setting.' : ' Click to change.'
+          }`}
+          title={
+            proxyModeIsLocked
+              ? `This server is always routed through: ${PROXY_MODE_LABELS[effectiveMode]}`
+              : `Proxy mode: ${PROXY_MODE_LABELS[effectiveMode]} (click to cycle)`
+          }
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur transition-colors duration-200 ${
             effectiveMode === 'proxy'
               ? 'border-accent/50 bg-accent/25 text-white'
               : effectiveMode === 'direct'
                 ? 'border-white/15 bg-black/60 text-slate-300 hover:text-white'
                 : 'border-white/15 bg-black/60 text-slate-200 hover:text-white'
-          }`}
+          } ${proxyModeIsLocked ? 'cursor-not-allowed opacity-70' : ''}`}
         >
           <Globe
             className={`h-3 w-3 ${effectiveMode === 'proxy' ? 'text-accent' : 'text-slate-400'}`}

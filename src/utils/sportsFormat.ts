@@ -5,7 +5,11 @@
  * countdown can be exercised in plain Node.
  */
 
+import type { Channel } from '../types'
 import type { MatchStatus, SportsMatch } from '../types/sports'
+import { competitionForEspnSlug } from './competitions'
+import { channelCompetition } from './channelSort'
+import { curatedCompetitions } from './competitionOverrides'
 
 /** How a countdown reads once the match has started. */
 export interface Countdown {
@@ -161,4 +165,93 @@ export function leaguesWithMatches(matches: SportsMatch[]): {
   return [...counts.entries()]
     .map(([slug, entry]) => ({ slug, ...entry }))
     .sort((a, b) => b.count - a.count || a.shortName.localeCompare(b.shortName))
+}
+
+/**
+ * The competition a match belongs to, as the canonical key.
+ *
+ * @param match The match.
+ * @returns The competition key, or an empty string when the feed covers a
+ *          competition the app does not track.
+ */
+export function matchCompetition(match: SportsMatch): string {
+  return competitionForEspnSlug(match.league.slug)
+}
+
+/**
+ * The channels that carry a match's competition.
+ *
+ * A match is "the Premier League at 15:00", and the channels that carry it
+ * are the Premier League channels. This is the bridge between the two
+ * halves of the app: the feed says which competition a match belongs to, and
+ * the channel list says which competition each channel carries.
+ *
+ * A broadcaster does not give one competition to one slot. The Premier
+ * League in the Arab world is on beIN Sports 1, 2, 4 and 5 at once, because
+ * the rights package covers all 380 matches and four channels carry them
+ * between them. So a channel is offered for a match when the competition is
+ * anywhere in the channel's list — its own competition, or one of the others
+ * it carries alongside.
+ *
+ * The channels that carry nothing are left out — a channel that says nothing
+ * about its competition is not evidence that it carries this one.
+ *
+ * @param match    The match.
+ * @param channels Every channel the viewer can watch.
+ * @returns The channels that carry the match's competition.
+ */
+export function channelsForMatch(match: SportsMatch, channels: Channel[]): Channel[] {
+  const competition = matchCompetition(match)
+  if (!competition) return []
+
+  return channels.filter((channel) => channelCarries(channel, competition))
+}
+
+/**
+ * Whether a channel carries a competition.
+ *
+ * The channel's own competition is the first thing checked, and the
+ * competition is then looked for among the others the channel carries. The
+ * admin's own tag counts for the channel's own competition only, because a
+ * tag says what the channel is *for*, not what else it might show.
+ *
+ * @param channel     The channel.
+ * @param competition The canonical competition key.
+ * @returns True when the channel carries the competition.
+ */
+export function channelCarries(channel: Channel, competition: string): boolean {
+  if (!competition) return false
+
+  const own = channelCompetition(channel)
+  if (own === competition) return true
+
+  return curatedCompetitions(channel.name).includes(competition)
+}
+
+/**
+ * The next match that has not kicked off yet.
+ *
+ * "Next" means the one that kicks off soonest, which is not necessarily
+ * the first in the feed: the feed arrives in no particular order, and a
+ * match listed first may kick off last.
+ *
+ * @param matches The matches.
+ * @returns The soonest upcoming match, or undefined when there is none.
+ */
+export function nextUpcoming(matches: SportsMatch[]): SportsMatch | undefined {
+  const upcoming = matches.filter((match) => match.status === 'UPCOMING')
+
+  return upcoming.reduce<SportsMatch | undefined>((soonest, match) => {
+    if (!soonest) return match
+
+    const matchKickoff = Date.parse(match.kickoffTime)
+    const soonestKickoff = Date.parse(soonest.kickoffTime)
+
+    // A match with no kickoff time is not comparable, so it never displaces
+    // one that has a real time.
+    if (!Number.isFinite(matchKickoff)) return soonest
+    if (!Number.isFinite(soonestKickoff)) return match
+
+    return matchKickoff < soonestKickoff ? match : soonest
+  }, undefined)
 }

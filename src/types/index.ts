@@ -2,14 +2,67 @@
  * Core domain types for the TV.Pro IPTV player.
  */
 
+/**
+ * One way of playing a channel.
+ *
+ * A channel is not tied to a single URL. Providers publish the same channel
+ * on several servers — an HD rendition, an SD fallback, a second CDN — and
+ * the server that works from one viewer's connection is often the one that
+ * fails from another's. Holding them as a list lets the player try the next
+ * one when the first refuses to play.
+ */
+export interface StreamSource {
+  /** The absolute URL of this stream. */
+  url: string
+  /** The label shown on the server picker, e.g. "Server 1 - HD". */
+  label: string
+  /**
+   * How this particular stream is routed.
+   *
+   * `null` means "follow the global proxy setting". A provider that only
+   * works through the proxy can say so here even when the rest of the app is
+   * set to direct.
+   */
+  proxyMode?: ProxyMode | null
+  /**
+   * The `Referer` header the origin expects, when it expects one.
+   *
+   * Empty when the stream needs no referer.
+   */
+  referer?: string
+  /**
+   * Extra headers the origin expects.
+   *
+   * Empty when the stream needs none. The player sends these with the
+   * manifest request only — hls.js fetches the segments itself, and cannot
+   * carry custom headers on them.
+   */
+  headers?: Record<string, string>
+  /** Position in the server list. Lower comes first. */
+  order: number
+}
+
 /** A single playable channel parsed out of an M3U/M3U8 playlist. */
 export interface Channel {
   /** Stable identity: `tvg-id` when present, otherwise a deterministic slug of name+url. */
   id: string
   /** Display name of the channel. */
   name: string
-  /** Stream URL (the line following the `#EXTINF` entry). */
+  /**
+   * The primary stream URL (the line following the `#EXTINF` entry).
+   *
+   * Always kept in step with `sources[0].url`, so code that only ever plays
+   * the primary URL — the EPG lookup, the copy button, the status probe —
+   * stays correct without having to know about the server list.
+   */
   url: string
+  /**
+   * Every server that plays this channel, best first.
+   *
+   * Absent when the channel has only one URL, which is the common case. When
+   * present it holds at least one entry, and `sources[0].url` equals `url`.
+   */
+  sources?: StreamSource[]
   /** Absolute or relative artwork URL from `tvg-logo`. Empty when the playlist omitted it. */
   logo: string
   /** Category from `group-title`. Empty string when the playlist omitted it. */

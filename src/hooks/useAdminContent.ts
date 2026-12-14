@@ -10,7 +10,7 @@ import {
   publishedChannels,
 } from '../utils/adminStorage'
 import { activeSportsChannels, activeSportsPlaylists, sportsConfigOf } from '../utils/sportsStorage'
-import { parseM3U } from '../utils/m3uParser'
+import { parseM3U, mergeServers } from '../utils/m3uParser'
 import { fetchPlaylistText, resolveProxyBase } from '../utils/proxy'
 import { loadProxySettings } from '../utils/storage'
 
@@ -76,6 +76,16 @@ function toSportsChannel(channel: SportsChannel): Channel {
     id: `sports-${channel.id}`,
     name: channel.title,
     url: channel.url,
+    // The channel's own proxy mode rides on the source, so the player
+    // honours it rather than only recording it in an attribute.
+    sources: [
+      {
+        url: channel.url,
+        label: 'Server 1',
+        proxyMode: channel.proxyMode,
+        order: 0,
+      },
+    ],
     logo: channel.logo,
     group: 'Sports',
     tvgId: '',
@@ -277,7 +287,10 @@ export function useAdminPlaylistChannels(
           )
           const parsed = parseM3U(text, playlist.url)
 
-          for (const channel of parsed.channels) {
+          // The same channel on several servers becomes one channel with a
+          // server list, so the viewer is offered the choice rather than a
+          // padded list of near-duplicates.
+          for (const channel of mergeServers(parsed.channels)) {
             // The admin's channels and the playlist's channels must not
             // collide, so the parsed ids are namespaced by the playlist.
             const id = `admin-${playlist.id}-${channel.id}`
@@ -362,7 +375,7 @@ export function useSportsPlaylistChannels(
           )
           const parsed = parseM3U(text, playlist.url)
 
-          for (const channel of parsed.channels) {
+          for (const channel of mergeServers(parsed.channels)) {
             const id = `sports-${playlist.id}-${channel.id}`
             if (takenIds.has(id)) continue
             takenIds.add(id)
