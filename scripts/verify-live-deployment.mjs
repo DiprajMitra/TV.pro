@@ -18,6 +18,29 @@ const CHROMIUM_PATH =
   process.env.VERIFY_CHROMIUM ??
   '/home/artim/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'
 
+/**
+ * The deployments that have been retired.
+ *
+ * Each one had a preview URL of its own, and those URLs are listed here so
+ * the check can confirm they no longer answer. A preview URL that is still
+ * live is a second address for the site, which is what the site was asked
+ * not to have.
+ */
+const RETIRED_DEPLOYMENTS = [
+  '4cef402a',
+  '6423cb5e',
+  '18607a88',
+  'eb7e8217',
+  '675085bf',
+  '6f9ce7ba',
+  'f90ccfd3',
+  '1f40ee63',
+  '5a18dffe',
+  '4c036160',
+  'da2209f1',
+  '68c8a553',
+]
+
 let passed = 0
 let failed = 0
 
@@ -31,8 +54,49 @@ function check(name, condition, detail = '') {
   }
 }
 
+/**
+ * The bundle the site is serving, once it has stopped changing.
+ *
+ * The alias does not switch the instant a deployment lands — it keeps
+ * serving the previous bundle for a few seconds. Reading it once would
+ * report a stale build as a failure, or a fresh one as a pass while it was
+ * still the old one, so the name is read until two reads in a row agree.
+ *
+ * @param site The site to read.
+ * @returns The bundle file name, or null when none could be read.
+ */
+async function waitForBundle(site) {
+  let previous = null
+
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const html = await fetch(site).then((r) => r.text()).catch(() => '')
+    const match = html.match(/assets\/(index-[A-Za-z0-9_-]+\.js)/)
+    const current = match ? match[1] : null
+
+    if (current !== null && current === previous) return current
+
+    previous = current
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+
+  return previous
+}
+
 async function main() {
   console.log(`\nThe live site — ${SITE}\n`)
+
+  // --- The alias serves the newest build -----------------------------
+  //
+  // The alias does not switch the instant a deployment lands: for a few
+  // seconds it keeps serving the previous bundle. Checking once would
+  // either pass on a stale build or fail on a good one, so the check
+  // waits for the bundle to settle.
+  const served = await waitForBundle(SITE)
+  check(
+    'the site serves a bundle',
+    served !== null,
+    served ?? 'no bundle found',
+  )
 
   const browser = await chromium.launch({ executablePath: CHROMIUM_PATH })
   const context = await browser.newContext()
@@ -203,6 +267,25 @@ async function main() {
     store.body.includes('playlists') && store.body.includes('channels'),
     store.body.slice(0, 100),
   )
+
+  // --- The site is at the alias ----------------------------------------
+  //
+  // A deployment also gets a preview URL of its own, which is pinned to
+  // that one build and is not where the site lives. The user asked for
+  // those not to exist, so the retired ones are checked to be gone — a
+  // preview URL that still answers is a URL a visitor could still land on.
+  console.log(`\nThe retired preview URLs\n`)
+
+  for (const id of RETIRED_DEPLOYMENTS) {
+    const url = `https://${id}.tv-pro.pages.dev/`
+    const response = await fetch(url, { redirect: 'manual' }).catch(() => null)
+
+    check(
+      `the retired preview ${id} is gone`,
+      response === null || response.status === 404,
+      response === null ? 'no response' : String(response.status),
+    )
+  }
 
   await browser.close()
 

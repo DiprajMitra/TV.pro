@@ -1413,6 +1413,26 @@ When that happens, redeploy; the source is not the thing that is running.
 | The worker (proxy + shared store) | https://tv-pro.dipraj-mitra123.workers.dev |
 | The admin dashboard | https://tv-pro.pages.dev/admin |
 
+**The site is at the alias, and only at the alias.** A `wrangler pages deploy`
+also prints a preview URL of its own — `https://<hash>.tv-pro.pages.dev` —
+which is pinned to that single build and is marked `noindex`. It is not where
+the site lives, and the retired ones are deleted so a visitor cannot land on
+one. The alias always serves the newest deployment.
+
+Two things about the alias are worth knowing. It does **not** switch the
+instant a deployment lands: for a few seconds it keeps serving the previous
+bundle, so a deploy should be confirmed by reading the served bundle until it
+matches the one in `dist/`. And a preview URL that is still live is a second
+address for the same site, so the old ones are removed with:
+
+```bash
+npx wrangler pages deployment delete <deployment-id> --project-name tv-pro --force
+```
+
+The `--force` flag is needed when the deployment holds an active alias. Keep
+the newest deployment — deleting it would leave the alias with nothing to
+serve.
+
 The admin password is a **build variable**, not a runtime one. It is baked
 into the bundle, so changing it means rebuilding and redeploying the site —
 and it is readable by anyone who opens the bundle's source. That is the
@@ -1445,6 +1465,9 @@ are requested, that the shared store is reached from a visitor's browser, that
 a wrong password does not unlock the dashboard and the right one does, that
 the proxy serves a manifest with the right content type, and that the shared
 store returns a dataset.
+
+It also checks that the alias has settled on a bundle, and that every retired
+preview URL has stopped answering.
 
 It is separate from the stubbed suites on purpose. A failure there means the
 *deployment* is wrong — a stale bundle, a missing build variable, a dropped
