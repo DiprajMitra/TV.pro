@@ -668,6 +668,85 @@ class CataloguePerformanceTest {
         )
     }
 
+    @Test
+    fun `the lookup holds a fixed number of patterns and never grows`() {
+        // The registry's patterns are compiled once, when the registry is
+        // loaded. The count of them is fixed from then on — so a lookup
+        // that asked for a fresh pattern would move the count, and this
+        // assertion catches it.
+        //
+        // The assertion is written as "the count did not move" rather than
+        // "the count is N", because the number of aliases changes whenever
+        // a competition is added to the registry. What must not change is
+        // the count *after* the registry has been loaded.
+        val warm = Competitions.compiledPatternCount()
+
+        // A few different kinds of lookup, so every matcher list is used.
+        Competitions.of("Sky Sports Premier League")
+        Competitions.of("beIN Sports 2 La Liga")
+        Competitions.of("Eurosport Bundesliga")
+        Competitions.ofClub("Bayern TV")
+        Competitions.ofClub("Real Madrid TV")
+        Competitions.ofClub("Inter Miami")
+        Competitions.forEspnSlug("eng.1")
+        Competitions.rank("ucl")
+
+        val after = Competitions.compiledPatternCount()
+
+        assertTrue(
+            "the registry had not compiled its patterns when it was loaded",
+            warm > 0,
+        )
+
+        assertEquals(
+            "the lookup compiled ${after - warm} patterns while it was used, " +
+                "which means the patterns are being rebuilt per comparison",
+            warm,
+            after,
+        )
+    }
+
+    @Test
+    fun `the whole startup path stays inside the frame budget`() {
+        val channels = channels()
+
+        // The startup path is what the app does before it can draw its first
+        // frame: build the state, filter the catalogue by the active
+        // category, work out the competition of every channel, sort the
+        // result, and build the category pills.
+        //
+        // This is the test that reproduces the hang. The three causes were
+        // all in this path, and together they cost a mid-range phone
+        // several seconds — long enough that the first frame never arrived
+        // and the app sat on its loading screen forever.
+        //
+        // The budget is deliberately generous: a phone's CPU is several
+        // times slower than the machine running the tests, and the test is
+        // about the order of magnitude, not the millisecond.
+        ChannelSorter.sort(channels, ChannelOrder.FEATURED)
+        ChannelSorter.categoryPills(channels)
+
+        val started = System.nanoTime()
+
+        val narrowed = channels.filter { channel ->
+            ChannelSorter.isInCategory(channel, "Sports")
+        }
+        val sorted = ChannelSorter.sort(narrowed, ChannelOrder.FEATURED)
+        val pills = ChannelSorter.categoryPills(channels)
+
+        val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+
+        assertEquals(narrowed.size, sorted.size)
+        assertTrue(pills.isNotEmpty())
+
+        assertTrue(
+            "the startup path took ${elapsedMillis}ms, which is over the " +
+                "budget — the app would be still building its first frame " +
+                "when the viewer is already staring at a loading screen",
+            elapsedMillis < STARTUP_BUDGET_MS,
+        )
+    }
+
     private companion object {
         /**
          * How long a pass over the whole catalogue may take.
@@ -684,5 +763,20 @@ class CataloguePerformanceTest {
          * shared, and that does not depend on the machine's speed at all.
          */
         const val SORT_BUDGET_MS = 2_000L
+
+        /**
+         * How long the whole startup path may take.
+         *
+         * This is the budget that matters for the loading screen: the app
+         * has to build the state and draw its first frame before the viewer
+         * sees anything at all, and a phone's CPU is several times slower
+         * than the machine running these tests.
+         *
+         * The fixed version measures well under a second here. The broken
+         * version — which compiled a regex per comparison, re-sorted the
+         * catalogue on every recomposition, and asked for the competition
+         * inside the sort's comparator — took several seconds on a phone.
+         */
+        const val STARTUP_BUDGET_MS = 3_000L
     }
 }

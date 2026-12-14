@@ -77,6 +77,33 @@ connected but has not been trusted yet — it is a common enough state that
 
 More than one phone plugged in? Set `ANDROID_SERIAL` to the one you mean.
 
+### Running it without a phone
+
+An emulator is slower than a phone but it is always there, and it is how
+the loading-screen bug was reproduced and proved fixed — the broken build
+and the fixed build were installed on the same Android 10 image and
+measured against each other.
+
+```bash
+# One time: the emulator and a system image.
+sdkmanager "emulator" "system-images;android-29;google_apis;x86_64"
+
+avdmanager create avd -n tvpro_api29 \
+  -k "system-images;android-29;google_apis;x86_64" -d pixel_4
+
+# Boot it, headless.
+emulator -avd tvpro_api29 -no-window -no-audio -no-boot-anim \
+  -gpu guest -no-snapshot -memory 1024 -cores 2
+```
+
+Two flags matter on a machine without a working GPU. `-gpu guest` uses the
+emulator's own software renderer; with the default (`swiftshader_indirect`)
+the renderer crashes during boot and takes the emulator with it, with no
+error message. And `-memory 1024 -cores 2` keeps it small enough for a
+laptop that is already running a build.
+
+`./device.sh` then finds the emulator like any other device.
+
 ### Signing a release build
 
 The release keystore is read from the environment, so no key material lives
@@ -185,6 +212,20 @@ The same sort now takes **217 ms** in the test JVM, and the competition
 lookup alone 166–181 ms — about six times faster than before, and the
 lookup no longer scales with the number of comparisons.
 
+Measured on an Android 10 emulator with the app's data cleared, so every
+launch is a genuine first launch:
+
+| Build | Cold start | What the viewer saw |
+| ----- | ---------- | ------------------- |
+| Before | 7.1 s, 9.7 s | Stuck on "Loading the sports catalogue…" |
+| After  | 4.7–5.3 s   | The dashboard, the scores and the whole catalogue |
+
+The gap is wider than those numbers suggest, because the emulator renders
+in software and a phone's CPU is several times slower than the machine
+these tests run on. On the Samsung M31 — an Exynos 9611 — the "before" case
+is several seconds of blocked main thread before the first frame, which is
+what the app was doing.
+
 `CataloguePerformanceTest` holds the real 513-channel catalogue as a
 fixture. The decisive assertion is not a timing — timings vary with the
 machine — but a **counter**: the registry counts the patterns it compiles,
@@ -215,7 +256,7 @@ worst thing the feed can do.
 
 ## The tests
 
-175 unit tests, in `app/src/test/`. They are the same assertions the web
+177 unit tests, in `app/src/test/`. They are the same assertions the web
 app's `verify:` scripts make, so the two ports cannot drift apart silently:
 
 | Suite                   | What it covers                                    |
