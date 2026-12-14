@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import worker from '../worker.js'
+import { createUpstreamFetch, startUpstream } from './worker-test-host.mjs'
 
 /**
  * Verification of the worker's HLS manifest handling.
@@ -45,7 +46,7 @@ async function main() {
 
   // A real upstream, so the fetch is a genuine one and the redirect is
   // actually followed.
-  const upstream = createServer((request, reply) => {
+  const upstream = await startUpstream((request, reply) => {
     const path = request.url.split('?')[0]
 
     // A redirect to a manifest in a different directory — the case where
@@ -101,10 +102,13 @@ async function main() {
     reply.end('not found')
   })
 
-  await new Promise((resolve) => upstream.listen(0, resolve))
-  const upstreamBase = `http://localhost:${upstream.address().port}`
+  const upstreamBase = upstream.origin
 
-  const env = { ADMIN_TOKEN: 'secret', ADMIN_KV: { async get() { return null }, async put() {} } }
+  const env = {
+    ADMIN_TOKEN: 'secret',
+    ADMIN_KV: { async get() { return null }, async put() {} },
+    fetch: createUpstreamFetch(upstream.port),
+  }
   const base = 'https://worker.test'
 
   /** Fetches a target through the worker. */
