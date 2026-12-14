@@ -195,6 +195,21 @@ export function VideoPlayer(
   /** The element that holds the player's place in the page flow. */
   const stageRef = useRef<HTMLDivElement>(null)
   const hlsRef = useRef<Hls | null>(null)
+
+  /**
+   * The teardown for the attach that is in flight.
+   *
+   * `attachStream` loads hls.js on demand, so the import can still be
+   * running when the viewer switches channel. The teardown it returns
+   * cancels that pending attach — without it, a late import creates a
+   * second hls.js instance on the same `<video>`, and the orphan keeps
+   * fetching segments and writing its errors over the live stream.
+   *
+   * It is held in a ref rather than a local because the three call sites
+   * that can start an attach (the effect, the proxy escalation and the
+   * media-error path) all have to be able to cancel the one in flight.
+   */
+  const attachCleanupRef = useRef<(() => void) | null>(null)
   const hideTimerRef = useRef<number | null>(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
@@ -272,9 +287,15 @@ export function VideoPlayer(
    * @param route     Which route this attempt represents.
    */
   const attachStream = useCallback(
-    (sourceUrl: string, route: PlaybackRoute) => {
+    (sourceUrl: string, route: PlaybackRoute): (() => void) => {
       const video = videoRef.current
-      if (!video || !sourceUrl) return
+      if (!video || !sourceUrl) return () => {}
+
+      // Any attach that is still in flight is cancelled first. Its hls.js
+      // import may not have resolved yet, and when it does it must not
+      // attach to this video.
+      attachCleanupRef.current?.()
+      attachCleanupRef.current = null
 
       // Always tear down the previous source before attaching a new one.
       if (hlsRef.current) {
@@ -297,7 +318,7 @@ export function VideoPlayer(
       // Safari and iOS play HLS natively — use the browser's own pipeline there.
       if (prefersNativeHls() && video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = sourceUrl
-        return
+        return () => {}
       }
 
       // hls.js is ~600kB, so it is loaded on demand only for HLS sources.
@@ -400,6 +421,15 @@ export function VideoPlayer(
             const described = describeHlsError(data)
 
             const fail = (final: PlaybackError) => {
+              // The player is torn down before the error is shown. Without
+              // this, hls.js keeps retrying the dead origin behind the
+              // error overlay, burning the viewer's data and holding the
+              // connection open.
+              if (hlsRef.current) {
+                hlsRef.current.destroy()
+                hlsRef.current = null
+              }
+
               setError(final)
               setIsBuffering(false)
               settle()
@@ -440,7 +470,12 @@ export function VideoPlayer(
                   hls.destroy()
                   hlsRef.current = null
                   setIsBuffering(true)
-                  attachStream(getProxiedUrl(url, true, proxyBase), 'proxy')
+                  // The new attach's teardown replaces the old one, so the
+                  // instance this error came from cannot outlive it.
+                  attachCleanupRef.current = attachStream(
+                    getProxiedUrl(url, true, proxyBase),
+                    'proxy',
+                  )
                   return
                 }
 
@@ -461,9 +496,8 @@ export function VideoPlayer(
                 // The native player may still handle it.
                 if (tryNativeFallback()) return
 
+                // `fail` tears the instance down.
                 fail(described)
-                hls.destroy()
-                hlsRef.current = null
               }
             }
           })
@@ -486,7 +520,16 @@ export function VideoPlayer(
         })
 
       return () => {
+        // The teardown does two things: it cancels the pending import, and
+        // it destroys the hls.js instance this attach created. Without the
+        // second half the instance keeps fetching segments after the
+        // viewer has moved on.
         cancelled = true
+
+        if (hlsRef.current) {
+          hlsRef.current.destroy()
+          hlsRef.current = null
+        }
       }
     },
     [url, onError, escalate, settle, effectiveMode, proxyBase],
@@ -510,9 +553,17 @@ export function VideoPlayer(
       noteRoute(route)
     }
 
-    attachStream(sourceUrl, route)
+    const cleanup = attachStream(sourceUrl, route)
+    attachCleanupRef.current = cleanup
 
     return () => {
+      // The teardown the attach handed back is run first. It cancels a
+      // pending hls.js import and destroys the instance it created, so
+      // switching channels cannot leave an orphan playing on the same
+      // `<video>`.
+      cleanup?.()
+      attachCleanupRef.current = null
+
       if (hlsRef.current) {
         hlsRef.current.destroy()
         hlsRef.current = null
@@ -570,7 +621,12 @@ export function VideoPlayer(
         const nextRoute = escalate(currentRoute(), 'network', effectiveMode)
         if (nextRoute === 'proxy') {
           setIsBuffering(true)
-          attachStream(getProxiedUrl(url, true, proxyBase), 'proxy')
+          // The new attach's teardown replaces the old one, so the failed
+          // attempt cannot outlive it.
+          attachCleanupRef.current = attachStream(
+            getProxiedUrl(url, true, proxyBase),
+            'proxy',
+          )
           return
         }
       }

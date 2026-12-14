@@ -88,7 +88,12 @@ export function normalizeBase(base: string): string | null {
 export function getProxiedUrl(streamUrl: string, useProxy: boolean, base?: string): string {
   if (!useProxy) return streamUrl
   if (!streamUrl) return streamUrl
-  if (isProxiedUrl(streamUrl)) return streamUrl
+
+  // The idempotence check has to know the base that is about to be used.
+  // A base that is not registered is still a base the URL is about to be
+  // wrapped with, and recognising it keeps a second wrap from producing a
+  // self-referential URL.
+  if (isProxiedUrl(streamUrl, base)) return streamUrl
 
   const target = base ? normalizeBase(base) : knownProxyBases[0]
   if (!target) return streamUrl
@@ -107,17 +112,26 @@ export function getProxiedUrl(streamUrl: string, useProxy: boolean, base?: strin
  *
  * The check is against every configured proxy, not just the default one —
  * a stream proxied through the local proxy must not be wrapped again when
- * the user switches to the cloud proxy.
+ * the user switches to the cloud proxy. The base that is about to be used
+ * is checked as well, so a proxy that has not been registered is still
+ * recognised.
+ *
+ * @param url  The URL to inspect.
+ * @param base The proxy base that is about to be used, if any.
  */
-export function isProxiedUrl(url: string): boolean {
+export function isProxiedUrl(url: string, base?: string): boolean {
   const normalized = normalizeBase(url)
   if (!normalized) return false
 
-  return knownProxyBases.some((base) => {
+  const bases = base ? [...knownProxyBases, normalizeBase(base)] : knownProxyBases
+
+  return bases.some((candidate) => {
+    if (!candidate) return false
+
     // The URL must be the proxy itself, optionally with a query string —
     // not merely a path that starts with the same characters.
     const withoutQuery = normalized.split('?')[0]
-    return withoutQuery === base || withoutQuery.startsWith(`${base}/`)
+    return withoutQuery === candidate || withoutQuery.startsWith(`${candidate}/`)
   })
 }
 

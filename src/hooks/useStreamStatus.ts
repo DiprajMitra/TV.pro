@@ -6,6 +6,7 @@ import {
   type BatchProgress,
   type ProbeResult,
 } from '../utils/streamStatus'
+import { isCurrentRun, startRun, supersedeRun, type RunToken } from '../utils/runGuard'
 
 /** How often settled probe results are flushed into React state. */
 const FLUSH_INTERVAL_MS = 250
@@ -37,6 +38,16 @@ export function useStreamStatus() {
 
   /** The abort controller for the current run, so it can be cancelled. */
   const controllerRef = useRef<AbortController | null>(null)
+
+  /**
+   * The token of the current run.
+   *
+   * A superseded run's callbacks must not touch the state of the run that
+   * replaced it. The token is what tells the two apart — the abort
+   * controller alone is not enough, because an aborted request can still
+   * land its callbacks.
+   */
+  const runRef = useRef<RunToken | null>(null)
 
   /** The flush timer handle. */
   const flushTimerRef = useRef<number | null>(null)
@@ -81,9 +92,13 @@ export function useStreamStatus() {
 
       // Cancel a run that is still in flight.
       controllerRef.current?.abort()
+      if (runRef.current) supersedeRun(runRef.current)
 
       const controller = new AbortController()
       controllerRef.current = controller
+
+      const run = startRun()
+      runRef.current = run
 
       pendingRef.current = {}
       setStatuses({})
@@ -95,17 +110,30 @@ export function useStreamStatus() {
         targets,
         {
           onResult: (channelId: string, result: ProbeResult) => {
+            // A superseded run must not write into the run that replaced
+            // it: its result would be counted as the new run's, and the
+            // probe is looking at a different list of channels.
+            if (!isCurrentRun(runRef.current, run)) return
             pendingRef.current[channelId] = result.status
           },
           onProgress: (next: BatchProgress) => {
+            if (!isCurrentRun(runRef.current, run)) return
             setProgress(next)
           },
           onDone: () => {
+            // A superseded run must not touch the state of the run that
+            // replaced it. Stopping the flush timer here would leave the
+            // new run's results sitting in the pending map, never
+            // rendered — the progress bar would move and the green and red
+            // dots would never appear.
+            if (!isCurrentRun(runRef.current, run)) return
+
             stopFlushTimer()
             flush()
             setIsChecking(false)
             setProgress(null)
-            if (controllerRef.current === controller) controllerRef.current = null
+            controllerRef.current = null
+            runRef.current = null
           },
         },
         { timeoutMs: PROBE_TIMEOUT_MS, signal: controller.signal, proxyBase },
@@ -118,6 +146,9 @@ export function useStreamStatus() {
   const cancel = useCallback(() => {
     controllerRef.current?.abort()
     controllerRef.current = null
+    // The cancelled run's callbacks must not write into the state either.
+    if (runRef.current) supersedeRun(runRef.current)
+    runRef.current = null
     stopFlushTimer()
     flush()
     setIsChecking(false)
@@ -128,6 +159,8 @@ export function useStreamStatus() {
   const reset = useCallback(() => {
     controllerRef.current?.abort()
     controllerRef.current = null
+    if (runRef.current) supersedeRun(runRef.current)
+    runRef.current = null
     stopFlushTimer()
     pendingRef.current = {}
     setStatuses({})
@@ -139,6 +172,8 @@ export function useStreamStatus() {
   useEffect(() => {
     return () => {
       controllerRef.current?.abort()
+      if (runRef.current) supersedeRun(runRef.current)
+      runRef.current = null
       if (flushTimerRef.current !== null) window.clearInterval(flushTimerRef.current)
     }
   }, [])
