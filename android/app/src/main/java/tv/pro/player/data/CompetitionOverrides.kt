@@ -239,17 +239,27 @@ object CompetitionOverrides {
      * written with the words run together — "SporTV", "MAXSport".
      */
     private fun hasWord(lower: String, word: String): Boolean {
-        val needsWholeWord = Regex("^\\d+$").matches(word) || word.length <= 3
+        val needsWholeWord = NUMERIC.matches(word) || word.length <= 3
 
         if (needsWholeWord) {
-            val pattern = Regex(
-                "(?<![\\p{L}\\p{N}])${Regex.escape(word)}(?![\\p{L}\\p{N}])",
-            )
-            return pattern.containsMatchIn(lower)
+            return wholeWordPattern(word).containsMatchIn(lower)
         }
 
         return lower.contains(word)
     }
+
+    /**
+     * The pattern that matches a word on its own.
+     *
+     * The patterns are compiled once per word and cached, because this runs
+     * for every word of every rule against every channel — compiling a
+     * regex on each call is orders of magnitude more expensive than running
+     * one, and it blocked the main thread for seconds on a mid-range phone.
+     */
+    private fun wholeWordPattern(word: String): Regex =
+        WHOLE_WORD_PATTERNS.getOrPut(word) {
+            Regex("(?<![\\p{L}\\p{N}])${Regex.escape(word)}(?![\\p{L}\\p{N}])")
+        }
 
     /**
      * The rule that gives a channel its competitions.
@@ -297,6 +307,10 @@ object CompetitionOverrides {
 
     /**
      * The competition a channel carries, from the curated map.
+     *
+     * The name's own competition and its club are consulted first, because a
+     * name that says outright what it carries needs no rule — and the
+     * registry lookup is the expensive one, so it is done once.
      */
     fun channelCompetitionFromRules(channel: Channel): String {
         val fromName = Competitions.of(channel.name)
@@ -312,4 +326,10 @@ object CompetitionOverrides {
      * The curated rules, for a future admin screen to show and edit.
      */
     fun curatedRules(): List<CompetitionRule> = RULES
+
+    /** Whether a word is a number. */
+    private val NUMERIC = Regex("^\\d+$")
+
+    /** The whole-word patterns, compiled once per word. */
+    private val WHOLE_WORD_PATTERNS = mutableMapOf<String, Regex>()
 }

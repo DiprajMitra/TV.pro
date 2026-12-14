@@ -60,7 +60,9 @@ object ChannelSorter {
         val fromClub = Competitions.ofClub(channel.name)
         if (fromClub.isNotEmpty()) return fromClub
 
-        return CompetitionOverrides.channelCompetitionFromRules(channel)
+        // The name's own competition and its club have both been ruled out,
+        // so only the curated map can still answer.
+        return CompetitionOverrides.curatedCompetition(channel.name)
     }
 
     /**
@@ -70,12 +72,28 @@ object ChannelSorter {
         Competitions.rank(channelCompetition(channel))
 
     /** Whether a channel is one of the curated streams the admin pinned. */
-    private fun isFeatured(channel: Channel): Boolean =
+    internal fun isFeatured(channel: Channel): Boolean =
         channel.attributes["admin-featured"] == "true" ||
             channel.attributes.containsKey("sports-match-id")
 
     /** How many servers a channel has. */
     private fun serverCount(channel: Channel): Int = channel.sources?.size ?: 1
+
+    /**
+     * A channel together with the things the sort needs to know about it.
+     *
+     * The competition lookup is the expensive part of a sort, and the
+     * comparator would otherwise ask for it again on every comparison — an
+     * O(n log n) number of lookups instead of one per channel. It is
+     * resolved once here, up front.
+     */
+    private class Sortable(val channel: Channel) {
+        val leagueRank: Int = Competitions.rank(
+            ChannelSorter.channelCompetition(channel),
+        )
+        val featured: Boolean = ChannelSorter.isFeatured(channel)
+        val serverCount: Int = channel.sources?.size ?: 1
+    }
 
     /**
      * Orders a channel list.
@@ -87,34 +105,33 @@ object ChannelSorter {
      * caller may be holding a list it still needs in its original order.
      */
     fun sort(channels: List<Channel>, sort: ChannelOrder): List<Channel> {
-        val copy = channels.toMutableList()
+        // The competition and the rank are resolved once per channel, and
+        // the channels are sorted as decorated pairs rather than looked up in
+        // a map — hashing a whole channel is more expensive than the sort
+        // itself.
+        val decorated = channels.mapTo(mutableListOf()) { Sortable(it) }
 
-        when (sort) {
-            ChannelOrder.LEAGUE -> copy.sortWith(
-                compareBy<Channel> { leagueRank(it) }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
-            )
+        val comparator: Comparator<Sortable> = when (sort) {
+            ChannelOrder.LEAGUE -> compareBy<Sortable> { it.leagueRank }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.channel.name }
 
-            ChannelOrder.NAME -> copy.sortWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) { it.name },
-            )
+            ChannelOrder.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.channel.name }
 
-            ChannelOrder.SERVERS -> copy.sortWith(
-                compareByDescending<Channel> { serverCount(it) }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
-            )
+            ChannelOrder.SERVERS -> compareByDescending<Sortable> { it.serverCount }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.channel.name }
 
-            ChannelOrder.FEATURED -> copy.sortWith(
+            ChannelOrder.FEATURED ->
                 // The curated streams come first — a live match that is on
                 // right now is worth more than two thousand catalogue
                 // entries.
-                compareByDescending<Channel> { if (isFeatured(it)) 1 else 0 }
-                    .thenBy { leagueRank(it) }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
-            )
+                compareByDescending<Sortable> { if (it.featured) 1 else 0 }
+                    .thenBy { it.leagueRank }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.channel.name }
         }
 
-        return copy
+        decorated.sortWith(comparator)
+
+        return decorated.map { it.channel }
     }
 
     /**

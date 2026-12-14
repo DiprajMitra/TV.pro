@@ -255,6 +255,15 @@ object Competitions {
         ),
     )
 
+    /**
+     * The number of patterns compiled so far.
+     *
+     * It is declared first, because the matchers below are built from it
+     * and a Kotlin object's properties are initialised in the order they
+     * are written.
+     */
+    private val patternCount = java.util.concurrent.atomic.AtomicInteger(0)
+
     /** The competitions, keyed by their canonical key. */
     private val BY_KEY: Map<String, Competition> = ALL.associateBy { it.key }
 
@@ -265,12 +274,20 @@ object Competitions {
         ALL.filter { it.espnSlug.isNotEmpty() }.associate { it.espnSlug to it.key }
 
     /**
-     * The competitions, keyed by the first alias that identifies them.
+     * The alias matchers, in the order they are tried.
      *
-     * The aliases are indexed longest-first so that "premier league" wins
-     * over "premier" and "champions league" wins over a bare "champions".
+     * The patterns are compiled once, here, rather than on every comparison.
+     * Compiling a regex is far more expensive than running one, and this
+     * lookup runs for every alias and every club against every channel in the
+     * catalogue — so compiling per call costs tens of thousands of
+     * compilations for a single pass over the sports catalogue, which on a
+     * mid-range phone is several seconds of blocked main thread.
+     *
+     * The list is ordered longest-alias-first, so the most specific phrase
+     * still wins: "premier league" over "premier", "champions league" over a
+     * bare "champions".
      */
-    private val BY_ALIAS: Map<String, String> = buildMap {
+    private val ALIAS_MATCHERS: List<Pair<Regex, String>> = buildMap {
         val aliases = ALL.flatMap { competition ->
             competition.aliases.map { alias -> alias to competition.key }
         }.sortedByDescending { it.first.length }
@@ -279,7 +296,7 @@ object Competitions {
             // The first (longest) alias to claim a phrase wins it.
             if (!containsKey(alias)) put(alias, key)
         }
-    }
+    }.map { (alias, key) -> wordPattern(alias) to key }
 
     /**
      * The club the channel carries, and the competition it stands for.
@@ -387,6 +404,29 @@ object Competitions {
     )
 
     /**
+     * The club matchers, compiled once.
+     *
+     * See [ALIAS_MATCHERS] for why the patterns are built here rather than
+     * per comparison.
+     */
+    private val CLUB_MATCHERS: List<Pair<Regex, String>> =
+        CLUB_COMPETITIONS.map { (club, key) -> wordPattern(club) to key }
+
+    /**
+     * The exact-club matchers, compiled once.
+     *
+     * These match only when the bare word stands alone or names the channel
+     * outright with one of the suffixes a broadcaster adds.
+     */
+    private val EXACT_CLUB_MATCHERS: List<Pair<Regex, String>> =
+        EXACT_CLUB_COMPETITIONS.map { (club, key) ->
+            counted(
+                "^${Regex.escape(club)}(\\s+(tv|channel|hd|f1|4k))?$",
+                RegexOption.IGNORE_CASE,
+            ) to key
+        }
+
+    /**
      * The competition a piece of text belongs to.
      *
      * The text is compared against every competition's aliases, longest
@@ -400,8 +440,8 @@ object Competitions {
 
         val lower = text.lowercase()
 
-        for ((alias, key) in BY_ALIAS) {
-            if (includesWord(lower, alias)) return key
+        for ((pattern, key) in ALIAS_MATCHERS) {
+            if (pattern.containsMatchIn(lower)) return key
         }
 
         return ""
@@ -415,19 +455,15 @@ object Competitions {
 
         val lower = text.lowercase().trim()
 
-        for ((club, key) in EXACT_CLUB_COMPETITIONS) {
-            // The bare word has to stand alone, or name the channel outright
-            // with one of the suffixes a broadcaster adds. "Inter Miami" and
-            // "Milan Fashion" fail both tests, so they are not clubs.
-            val pattern = Regex(
-                "^${Regex.escape(club)}(\\s+(tv|channel|hd|f1|4k))?$",
-                RegexOption.IGNORE_CASE,
-            )
+        // The bare word has to stand alone, or name the channel outright
+        // with one of the suffixes a broadcaster adds. "Inter Miami" and
+        // "Milan Fashion" fail both tests, so they are not clubs.
+        for ((pattern, key) in EXACT_CLUB_MATCHERS) {
             if (pattern.matches(lower)) return key
         }
 
-        for ((club, key) in CLUB_COMPETITIONS) {
-            if (includesWord(lower, club)) return key
+        for ((pattern, key) in CLUB_MATCHERS) {
+            if (pattern.containsMatchIn(lower)) return key
         }
 
         return ""
@@ -471,21 +507,53 @@ object Competitions {
      *
      * A competition the app does not track comes after every one it does.
      */
-    fun rank(key: String): Int {
-        val competition = BY_KEY[key] ?: return ALL.size
-        return ALL.count { it.order < competition.order }
+    fun rank(key: String): Int = RANKS[key] ?: ALL.size
+
+    /**
+     * The competitions' positions, resolved once.
+     *
+     * The rank used to be counted from the registry on every call, which
+     * made it a linear scan inside a sort's comparator.
+     */
+    private val RANKS: Map<String, Int> = buildMap {
+        for (competition in ALL) {
+            put(competition.key, ALL.count { it.order < competition.order })
+        }
     }
 
     /**
-     * Whether a text contains a phrase as a whole word.
+     * The pattern that matches a phrase as a whole word.
      *
      * The phrase is matched on word boundaries, so "Bayern" matches
      * "Bayern TV" but not "Bayernsberg".
+     *
+     * The pattern is built once per phrase and reused, because compiling a
+     * regex costs far more than running one — and these patterns are run
+     * against every channel in the catalogue.
      */
-    private fun includesWord(text: String, phrase: String): Boolean {
-        val pattern = Regex(
+    private fun wordPattern(phrase: String): Regex =
+        counted(
             "(^|[^\\p{L}\\p{N}])${Regex.escape(phrase)}($|[^\\p{L}\\p{N}])",
+            null,
         )
-        return pattern.containsMatchIn(text)
+
+    /**
+     * How many patterns have been compiled since the last count.
+     *
+     * The lookup is supposed to compile its patterns once and reuse them.
+     * This counter is how the tests prove it: the count must not move when
+     * the lookup is used, no matter how many channels it is asked about.
+     */
+    internal fun compiledPatternCount(): Int = patternCount.get()
+
+    /**
+     * Compiles a pattern and counts it.
+     *
+     * Every pattern in the lookup goes through here, so the counter is a
+     * true measure of how much regex compilation the lookup has caused.
+     */
+    private fun counted(pattern: String, option: RegexOption? = null): Regex {
+        patternCount.incrementAndGet()
+        return if (option == null) Regex(pattern) else Regex(pattern, option)
     }
 }

@@ -82,6 +82,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+
+        // `java.time` is only in the platform from API 26, and the app's
+        // `minSdk` is 24. The sports code parses and formats timestamps
+        // with it, so without desugaring the app crashes on Android 7.0
+        // and 7.1 the moment the feed is read.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -133,4 +139,7 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+
+    // The backport that makes `java.time` work below API 26.
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
 }

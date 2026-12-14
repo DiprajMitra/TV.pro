@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -49,6 +51,20 @@ object SportsApi {
      * tune in for.
      */
     const val UPCOMING_WINDOW_DAYS = 2
+
+    /**
+     * How many scoreboard requests may be in flight at once.
+     *
+     * The feed is asked for every league and every date in the window, so
+     * an unbounded fetch asks for dozens of requests at the same instant.
+     * That is fine on a desk and terrible on a phone: the radio is
+     * saturated, the requests queue behind one another, and the calls that
+     * time out are the ones that would have carried the live score.
+     *
+     * Six at a time keeps the pipe busy without swamping it. The whole
+     * fetch is 72 requests, so this is 12 rounds rather than one burst.
+     */
+    const val MAX_CONCURRENT_REQUESTS = 6
 
     /** The JSON parser the feed is read with. */
     private val json = Json {
@@ -391,6 +407,11 @@ object SportsApi {
      * The leagues are fetched in parallel, and one league failing does not
      * fail the whole fetch — a partial answer with a warning is more useful
      * than no answer at all.
+     *
+     * The number of requests in flight at once is capped: the feed is asked
+     * for every league on every date in the window, which is dozens of
+     * requests, and a phone cannot run them all at the same time without
+     * the live ones timing out behind the rest.
      */
     suspend fun fetchScores(
         leagues: List<SportsLeague> = Competitions.feedLeagues(),
@@ -398,9 +419,13 @@ object SportsApi {
         dates: List<String> = feedDates(),
         client: HttpClient = HttpClient.instance,
     ): SportsFeed = coroutineScope {
+        val gate = Semaphore(MAX_CONCURRENT_REQUESTS)
+
         val results = leagues.flatMap { league ->
             dates.map { date ->
-                async(Dispatchers.IO) { fetchLeague(league, date, proxyBase, client) }
+                async(Dispatchers.IO) {
+                    gate.withPermit { fetchLeague(league, date, proxyBase, client) }
+                }
             }
         }.awaitAll()
 
@@ -435,6 +460,11 @@ object SportsApi {
      * list. The same event can appear in both windows when a match runs past
      * midnight, and the freshest copy is the one that wins: the live copy
      * carries the running score, the future copy only the kickoff time.
+     *
+     * The first feed is the authoritative one. A match it carries wins over
+     * the same match in the second feed, so the caller must pass the
+     * *fresher* feed first — passing a stale one first would leave the
+     * viewer looking at a score from a minute ago.
      */
     fun mergeFeeds(primary: SportsFeed, secondary: SportsFeed): SportsFeed {
         val seen = mutableSetOf<String>()
@@ -456,6 +486,31 @@ object SportsApi {
             warnings = warnings,
         )
     }
+
+    /**
+     * Keeps the matches that are already on screen when a fetch comes back
+     * empty.
+     *
+     * A feed that answers with nothing while it was carrying matches is a
+     * failure, not an empty schedule — the network hiccuped, or the feed
+     * went down. Replacing the matches with an empty list would take every
+     * card off the screen, and the viewer would see the hub go blank every
+     * time the connection dropped. A card whose score is a minute old is
+     * better than no card at all.
+     *
+     * The warnings of the failed fetch are kept, so the viewer is told why
+     * the scores might be stale.
+     */
+    fun keepIfEmpty(fresh: SportsFeed, previous: SportsFeed): SportsFeed =
+        if (fresh.matches.isEmpty() && previous.matches.isNotEmpty()) {
+            SportsFeed(
+                matches = previous.matches,
+                leagues = if (fresh.leagues.isNotEmpty()) fresh.leagues else previous.leagues,
+                warnings = (fresh.warnings + previous.warnings).distinct(),
+            )
+        } else {
+            fresh
+        }
 
     /**
      * Sorts matches into the order the hub shows them.

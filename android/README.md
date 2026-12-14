@@ -48,6 +48,35 @@ cd android
 uses and writes `local.properties`. On a different machine, edit the two
 variables at the top of the script.
 
+### Running it on a phone
+
+`device.sh` builds, installs and runs the app on a connected phone, and
+follows its log — which is the only way to see what the app is doing while
+it is doing it:
+
+```bash
+./device.sh check     # is the phone connected and ready?
+./device.sh install   # build the debug APK and install it
+./device.sh run       # install, launch, and follow the log
+./device.sh log       # the app's log since the last crash
+./device.sh crash     # the last crash, if there was one
+```
+
+The phone has to be told to trust the computer first:
+
+1. **Settings → About phone → Build number**, tapped seven times. That is
+   what turns on Developer options.
+2. **Settings → Developer options → USB debugging**: on.
+3. Plug the phone in with a cable that carries data, not just power. A
+   charge-only cable is the most common reason a phone never appears.
+4. Accept the **"Allow USB debugging?"** prompt on the phone's screen.
+
+`./device.sh check` says so explicitly when it sees a phone that is
+connected but has not been trusted yet — it is a common enough state that
+"no device" is a confusing thing to be told.
+
+More than one phone plugged in? Set `ANDROID_SERIAL` to the one you mean.
+
 ### Signing a release build
 
 The release keystore is read from the environment, so no key material lives
@@ -71,6 +100,7 @@ published.
 ```
 android/
 ├── build.sh                     # The build entry point
+├── device.sh                    # Build, install and run on a connected phone
 ├── gradle/libs.versions.toml    # The version catalog
 └── app/src/main/java/tv/pro/player/
     ├── MainActivity.kt          # The one activity
@@ -129,19 +159,75 @@ the player starts when the viewer asks for it. An app that begins streaming
 the moment it opens is spending the viewer's data before they have chosen
 anything.
 
+### Why the app used to hang on the loading screen
+
+The first version of the app never finished drawing its first frame. It was
+not a crash and not a network problem — it was the main thread doing far too
+much work before Compose was allowed to draw.
+
+Three things caused it, and all three are now guarded by a test:
+
+- **The competition lookup compiled a regex per comparison.** A sort of the
+  513-channel catalogue ran the competition lookup against every alias and
+  every club, and each of those built a fresh `Regex`. That was **947 ms and
+  69,768 regex compilations** for one sort. The patterns are now compiled
+  once, when the registry is built, and reused.
+- **The sort asked for the competition inside its comparator.** Every
+  comparison asked every channel what competition it belonged to, so the
+  whole catalogue's lookups repeated O(n log n) times. The answer is now
+  resolved once per channel, up front, and the sort compares the answers.
+- **The state was recomputed on every read.** `filteredChannels` and
+  `categoryPills` were computed properties, so every recomposition that
+  touched the channel list re-sorted the whole catalogue. They are now
+  computed once, when the state is built.
+
+The same sort now takes **217 ms** in the test JVM, and the competition
+lookup alone 166–181 ms — about six times faster than before, and the
+lookup no longer scales with the number of comparisons.
+
+`CataloguePerformanceTest` holds the real 513-channel catalogue as a
+fixture. The decisive assertion is not a timing — timings vary with the
+machine — but a **counter**: the registry counts the patterns it compiles,
+and the test asserts that looking up every channel's competition compiles
+*none*. Reintroducing the per-call compilation fails the test with a
+message naming the number of patterns compiled.
+
+### What the score feed costs
+
+The feed is ESPN's public scoreboard, asked for every competition on every
+date in the window — 18 competitions × 4 dates = **72 requests** at
+startup. Two things keep that affordable:
+
+- **The requests are bounded to six at a time.** Unbounded, 72 requests at
+  once saturates a phone's radio and the calls that time out are the ones
+  carrying the live score. Bounded, the same fetch is *faster* — measured
+  at 0.97 s against 1.71 s.
+- **The two date windows are polled differently.** The live window
+  (yesterday and today) changes every minute and is polled every minute. The
+  fixture window (tomorrow and the day after) changes at most once a day, so
+  it is fetched once and left alone until the calendar day rolls over. That
+  is **49% fewer requests an hour** — 4,320 down to 2,196.
+
+A poll that comes back empty keeps the matches that are already on screen. A
+feed that answered with nothing is a failure, not an empty schedule, and
+taking every card off the screen because the connection hiccuped is the
+worst thing the feed can do.
+
 ## The tests
 
-159 unit tests, in `app/src/test/`. They are the same assertions the web
+175 unit tests, in `app/src/test/`. They are the same assertions the web
 app's `verify:` scripts make, so the two ports cannot drift apart silently:
 
-| Suite                 | What it covers                                    |
-| --------------------- | ------------------------------------------------- |
-| `M3uParserTest`       | Recognising a playlist, the untidy forms, the ids  |
-| `CompetitionsTest`    | The registry, the clubs, the tag that bounds a channel |
-| `ChannelSearchTest`   | The token scoring and the ranking                  |
-| `ChannelSortTest`     | The four orders, the category pills                |
-| `SportsApiTest`       | The scoreboard, the date windows, the merge        |
-| `ProxyTest`           | The base normalisation and the idempotence          |
+| Suite                   | What it covers                                    |
+| ----------------------- | ------------------------------------------------- |
+| `M3uParserTest`         | Recognising a playlist, the untidy forms, the ids  |
+| `CompetitionsTest`      | The registry, the clubs, the tag that bounds a channel |
+| `ChannelSearchTest`     | The token scoring and the ranking                  |
+| `ChannelSortTest`       | The four orders, the category pills                |
+| `CataloguePerformanceTest` | The catalogue's cost, and that the lookup compiles nothing while it is used |
+| `SportsApiTest`         | The scoreboard, the date windows, the merge        |
+| `SportsFeedCostTest`    | The request bound, and that a failed fetch keeps the cards |
+| `ProxyTest`             | The base normalisation and the idempotence          |
 
 ```bash
 ./build.sh testDebugUnitTest
@@ -166,3 +252,12 @@ network separately — the web app's `verify:sports-feed` and
 `minSdk 24`, `targetSdk 35`. The manifest declares a leanback launcher
 category, so the app appears on an Android TV home screen as well as on a
 phone.
+
+### `java.time` below Android 8
+
+The sports code parses and formats timestamps with `java.time`, which is
+only in the platform from API 26 — and the app's `minSdk` is 24. Without
+desugaring the app crashes on Android 7.0 and 7.1 the moment the feed is
+read, so the build enables core library desugaring and packages
+`desugar_jdk_libs`. The backport's classes (`j$.time.*`) are in the
+release APK's dex, which is where they have to be.

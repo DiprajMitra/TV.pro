@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
  * every request in the app wants the same timeouts and the same cache
  * behaviour.
  */
-class HttpClient(
+open class HttpClient(
     private val client: OkHttpClient,
 ) {
 
@@ -24,7 +24,7 @@ class HttpClient(
      * The status is checked before the body is read so an HTML error page is
      * reported as an HTTP error rather than as a malformed playlist.
      */
-    suspend fun getString(url: String): String = withContext(Dispatchers.IO) {
+    open suspend fun getString(url: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)

@@ -89,6 +89,20 @@ data class TvProState(
     val activeProxyId: String = Settings.DEFAULT_ACTIVE_PROXY_ID,
     /** The live scores and fixtures. */
     val feed: SportsFeed = SportsFeed(emptyList(), emptyList(), emptyList()),
+    /**
+     * The live window of the feed — yesterday and today.
+     *
+     * It is kept apart from the fixture window because the two change at
+     * different rates: this one changes every minute, the other once a
+     * day. Keeping them apart is what lets the poll refresh the scores
+     * without re-fetching every fixture, and what stops a stale live match
+     * from shadowing a fresh one.
+     */
+    val liveFeed: SportsFeed = SportsFeed(emptyList(), emptyList(), emptyList()),
+    /**
+     * The fixture window of the feed — tomorrow and the day after.
+     */
+    val fixtureFeed: SportsFeed = SportsFeed(emptyList(), emptyList(), emptyList()),
     /** Whether the feed is on its way. */
     val isFeedLoading: Boolean = true,
     /** Whether the catalogue is on its way. */
@@ -100,50 +114,56 @@ data class TvProState(
     /** The last error, if one happened. */
     val error: String? = null,
 ) {
-    /** The channel list, filtered and ordered. */
-    val filteredChannels: List<Channel>
-        get() {
-            val narrowed = allChannels.filter { channel ->
-                if (favoritesOnly && !favorites.contains(channel.id)) return@filter false
-                if (activeGroup.isNotEmpty() && !ChannelSorter.isInCategory(channel, activeGroup)) {
-                    return@filter false
-                }
-                true
+    /**
+     * The channel list, filtered and ordered.
+     *
+     * This is computed once, when the state is built, rather than on every
+     * read. It was a computed property, which meant every recomposition that
+     * touched the channel list re-sorted the whole catalogue — and a sort of
+     * the sports catalogue is not cheap. On a mid-range phone that blocked
+     * the main thread long enough that the app never finished drawing its
+     * first frame.
+     */
+    val filteredChannels: List<Channel> = run {
+        val narrowed = allChannels.filter { channel ->
+            if (favoritesOnly && !favorites.contains(channel.id)) return@filter false
+            if (activeGroup.isNotEmpty() && !ChannelSorter.isInCategory(channel, activeGroup)) {
+                return@filter false
             }
-
-            // The search happens before the sort, so the order the viewer
-            // picked is the order the results come in — sorting first would
-            // rank the whole catalogue and then throw most of it away.
-            return ChannelSorter.sort(ChannelSearch.search(narrowed, searchQuery), order)
+            true
         }
+
+        // The search happens before the sort, so the order the viewer picked
+        // is the order the results come in — sorting first would rank the
+        // whole catalogue and then throw most of it away.
+        ChannelSorter.sort(ChannelSearch.search(narrowed, searchQuery), order)
+    }
 
     /** The channels the Sports Hub offers. */
-    val sportsHubChannels: List<Channel>
-        get() = sportsChannels
+    val sportsHubChannels: List<Channel> = sportsChannels
 
     /** The categories offered as filter pills. */
-    val categoryPills: List<String>
-        get() = ChannelSorter.categoryPills(allChannels)
+    val categoryPills: List<String> = ChannelSorter.categoryPills(allChannels)
 
     /** The recently watched channels that still exist. */
-    val recentChannels: List<Channel>
-        get() {
-            if (recentChannelIds.isEmpty()) return emptyList()
-            val byId = allChannels.associateBy { it.id }
-            return recentChannelIds.mapNotNull { byId[it] }
-        }
+    val recentChannels: List<Channel> = run {
+        if (recentChannelIds.isEmpty()) return@run emptyList()
+        val byId = allChannels.associateBy { it.id }
+        recentChannelIds.mapNotNull { byId[it] }
+    }
+
+    /** The matches, grouped into live, upcoming and finished. */
+    private val groupedMatches: Triple<List<SportsMatch>, List<SportsMatch>, List<SportsMatch>> =
+        SportsApi.groupMatches(feed.matches)
 
     /** The live matches. */
-    val liveMatches: List<SportsMatch>
-        get() = SportsApi.groupMatches(feed.matches).first
+    val liveMatches: List<SportsMatch> = groupedMatches.first
 
     /** The upcoming fixtures. */
-    val upcomingMatches: List<SportsMatch>
-        get() = SportsApi.groupMatches(feed.matches).second
+    val upcomingMatches: List<SportsMatch> = groupedMatches.second
 
     /** The finished matches. */
-    val finishedMatches: List<SportsMatch>
-        get() = SportsApi.groupMatches(feed.matches).third
+    val finishedMatches: List<SportsMatch> = groupedMatches.third
 
     /** The base URL of the proxy currently in use. */
     val activeProxyBase: String?
@@ -346,8 +366,18 @@ class TvProViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Refreshes the score feed.
      *
-     * The live window is polled; the fixture window is fetched once per
-     * session, because a fixture only moves when a club reschedules it.
+     * The two windows are fetched separately, because they change at
+     * different rates. The live window — yesterday and today — is polled
+     * every minute: a goal changes it. The fixture window — tomorrow and the
+     * day after — is fetched once and then left alone until the calendar
+     * day rolls over: a fixture only moves when a club reschedules it, so
+     * polling it every minute is half the requests for data that is almost
+     * always identical between polls.
+     *
+     * A poll that fails does not blank the view. The matches already on
+     * screen are kept, because a feed that answered with nothing is a
+     * failure rather than an empty schedule, and a card that vanishes is
+     * worse than a card whose score is a minute old.
      */
     fun refreshFeed() {
         feedJob?.cancel()
@@ -366,15 +396,14 @@ class TvProViewModel(application: Application) : AndroidViewModel(application) {
                 dates = SportsApi.fixtureDates(),
             )
 
-            _state.value = _state.value.copy(
-                feed = SportsApi.mergeFeeds(live, fixtures),
-                isFeedLoading = false,
-            )
+            publish(live, fixtures)
 
             // The live window is polled once a minute. The fixture window is
             // left alone: a fixture moves once a day, at most, so polling it
             // every minute is half the requests for data that is almost
             // always identical between polls.
+            var fixtureDay = SportsApi.fixtureDay()
+
             while (true) {
                 delay(60_000)
 
@@ -383,11 +412,51 @@ class TvProViewModel(application: Application) : AndroidViewModel(application) {
                     dates = SportsApi.liveDates(),
                 )
 
-                _state.value = _state.value.copy(
-                    feed = SportsApi.mergeFeeds(refreshed, _state.value.feed),
-                )
+                // The calendar day may have rolled over while the app was
+                // open. The fixture window is then re-fetched, because the
+                // dates it was fetched for are yesterday's dates now.
+                val today = SportsApi.fixtureDay()
+                if (today != fixtureDay) {
+                    fixtureDay = today
+
+                    val refreshedFixtures = SportsApi.fetchScores(
+                        proxyBase = _state.value.activeProxyBase,
+                        dates = SportsApi.fixtureDates(),
+                    )
+                    publish(refreshed, refreshedFixtures)
+                } else {
+                    publish(refreshed, _state.value.fixtureFeed)
+                }
             }
         }
+    }
+
+    /**
+     * Puts a fetched pair of windows into the state.
+     *
+     * The live window is merged first, so a match it carries wins over the
+     * same match in the fixture window — the live copy carries the running
+     * score, the fixture copy only the kickoff time.
+     *
+     * A window that came back empty while the one on screen is not is a
+     * failure, not an empty schedule, so the matches are kept and the
+     * warnings are shown alongside them. Blanking the cards because the
+     * network hiccuped is the worst thing the feed can do.
+     */
+    private fun publish(live: SportsFeed, fixtures: SportsFeed) {
+        val previous = _state.value
+
+        val keptLive = SportsApi.keepIfEmpty(live, previous.liveFeed)
+        val keptFixtures = SportsApi.keepIfEmpty(fixtures, previous.fixtureFeed)
+
+        val merged = SportsApi.mergeFeeds(keptLive, keptFixtures)
+
+        _state.value = previous.copy(
+            liveFeed = keptLive,
+            fixtureFeed = keptFixtures,
+            feed = merged,
+            isFeedLoading = false,
+        )
     }
 
     /** Switches the main stage to a view. */
