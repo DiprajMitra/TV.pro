@@ -29,9 +29,30 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
 ADB="$ANDROID_HOME/platform-tools/adb"
-PACKAGE="tv.pro.player"
+
+# The app's packages and its one activity.
+#
+# The debug build has a `.debug` suffix on its application id, so the two
+# builds install side by side — which is useful, because the release can be
+# compared against the debug without either replacing the other.
+#
+# The activity class is the same in both: the suffix applies to the
+# application id, not to the class.
 DEBUG_PACKAGE="tv.pro.player.debug"
-ACTIVITY="$PACKAGE/.MainActivity"
+RELEASE_PACKAGE="tv.pro.player"
+ACTIVITY_CLASS="tv.pro.player.MainActivity"
+
+# The package the commands act on. `PACKAGE=release ./device.sh …` picks
+# the release build.
+PACKAGE="${PACKAGE:-debug}"
+case "$PACKAGE" in
+  debug) PACKAGE="$DEBUG_PACKAGE" ;;
+  release) PACKAGE="$RELEASE_PACKAGE" ;;
+  *)
+    echo "PACKAGE must be 'debug' or 'release', not '$PACKAGE'." >&2
+    exit 1
+    ;;
+esac
 
 if [ ! -x "$ADB" ]; then
   echo "No adb at $ADB. Install the Android platform-tools." >&2
@@ -49,11 +70,11 @@ adb() {
 #
 # `ANDROID_SERIAL` is honoured if it is set, so a phone can be picked out
 # when more than one is plugged in. Otherwise the only device wins.
-device_args() {
-  if [ -n "${ANDROID_SERIAL:-}" ]; then
-    echo "-s $ANDROID_SERIAL"
-  fi
-}
+#
+# adb needs `-s <serial>` to say which device a command is for — the serial
+# on its own is not a command, and passing it bare gets you
+# "adb: unknown command R58N61B4TVM".
+DEVICE_SERIAL=""
 
 # The first device adb can see.
 #
@@ -77,9 +98,20 @@ first_device() {
   return 1
 }
 
+# adb, aimed at the device.
+#
+# Every command goes through here, so there is one place that decides
+# which device is being talked to.
+d() {
+  if [ -n "$DEVICE_SERIAL" ]; then
+    "$ADB" -s "$DEVICE_SERIAL" "$@"
+  else
+    "$ADB" "$@"
+  fi
+}
+
 require_device() {
-  local device
-  if ! device="$(first_device)"; then
+  if ! DEVICE_SERIAL="$(first_device)"; then
     if [ -n "${ANDROID_SERIAL:-}" ]; then
       echo "The device $ANDROID_SERIAL is not connected." >&2
     else
@@ -95,7 +127,6 @@ require_device() {
     echo >&2
     exit 1
   fi
-  echo "$device"
 }
 
 case "${1:-check}" in
@@ -114,48 +145,69 @@ case "${1:-check}" in
     ;;
 
   install)
-    device="$(require_device)"
-    echo "=== building the debug APK ==="
-    ./build.sh assembleDebug
+    require_device
+    echo "=== building the $PACKAGE APK ==="
+    if [ "$PACKAGE" = "$DEBUG_PACKAGE" ]; then
+      ./build.sh assembleDebug
+      apk="app/build/outputs/apk/debug/app-debug.apk"
+    else
+      ./build.sh assembleRelease
+      apk="app/build/outputs/apk/release/app-release.apk"
+    fi
     echo
-    echo "=== installing on $device ==="
-    adb $device install -r app/build/outputs/apk/debug/app-debug.apk
+    echo "=== installing on $DEVICE_SERIAL ==="
+    d install -r "$apk"
     ;;
 
   run)
-    device="$(require_device)"
-    ./build.sh assembleDebug
-    adb $device install -r app/build/outputs/apk/debug/app-debug.apk
+    require_device
+    if [ "$PACKAGE" = "$DEBUG_PACKAGE" ]; then
+      ./build.sh assembleDebug
+      apk="app/build/outputs/apk/debug/app-debug.apk"
+    else
+      ./build.sh assembleRelease
+      apk="app/build/outputs/apk/release/app-release.apk"
+    fi
+    d install -r "$apk"
 
     # The log is cleared first, so what follows is this run and not the
     # last one — an old crash in the buffer is the single most confusing
     # thing to look at when hunting for a fresh bug.
-    adb $device logcat -c
-    adb $device shell am force-stop "$DEBUG_PACKAGE"
-    adb $device shell monkey -p "$DEBUG_PACKAGE" -c android.intent.category.LAUNCHER 1 >/dev/null
+    d logcat -c
+    d shell am force-stop "$PACKAGE"
+
+    echo
+    echo "=== launching ==="
+    # `-W` waits for the first frame and reports how long it took. That
+    # number is what the loading-screen bug was measured by.
+    d shell am start -W -n "$PACKAGE/$ACTIVITY_CLASS" 2>&1 | grep -E "TotalTime|Status|Error" || true
 
     echo
     echo "=== the app's log ==="
     echo "(Ctrl-C to stop following)"
     sleep 2
-    adb $device logcat \
-      --pid="$(adb $device shell pidof -s "$DEBUG_PACKAGE" | tr -d '\r')" \
-      '*:V' 2>/dev/null || adb $device logcat -v brief '*:V'
+    pid="$(d shell pidof -s "$PACKAGE" | tr -d '\r')"
+    if [ -n "$pid" ]; then
+      d logcat --pid="$pid" '*:V'
+    else
+      echo "The app is not running — it may have crashed. The log:"
+      d logcat -d -v brief 'AndroidRuntime:E' '*:S'
+    fi
     ;;
 
   log)
-    device="$(require_device)"
-    adb $device logcat -d -v brief | grep -iE "tv\.pro\.player|AndroidRuntime|FATAL" || true
+    require_device
+    d logcat -d -v brief | grep -iE "tv\.pro\.player|AndroidRuntime|FATAL" || true
     ;;
 
   crash)
-    device="$(require_device)"
-    adb $device logcat -d -v brief 'AndroidRuntime:E' '*:S' || true
+    require_device
+    d logcat -d -v brief 'AndroidRuntime:E' '*:S' || true
     ;;
 
   uninstall)
-    device="$(require_device)"
-    adb $device uninstall "$DEBUG_PACKAGE" || true
+    require_device
+    d uninstall "$PACKAGE" || true
     ;;
 
   *)
